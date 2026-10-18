@@ -165,7 +165,7 @@ if conf.contains('tc')
         'tc/conf_tc.c',
         'tc/conf_qdisc.c',
         'tc/conf_qdisc_params.c',
-        'tc/conf_tc_internal.c',
+        'tc/conf_tc_nl.c',
         'tc/conf_net_if_wrapper.c',
     )
     # In theory link_whole could be used, but it is indended for
@@ -181,6 +181,11 @@ if conf.contains('tc')
     # since 0.46.0 version only.
     dep_libnl = dependency('libnl-3.0', required: false)
     required_deps += 'libnl-3.0'
+    # Extended ACK appeared in Linux 4.12 headers: without it the kernel
+    # messages of refused requests are not logged.
+    if cc.has_header_symbol('linux/netlink.h', 'NETLINK_EXT_ACK')
+        c_args += [ '-DHAVE_NETLINK_EXT_ACK' ]
+    endif
     if dep_libnl.found()
         deps += dep_libnl
     else
