@@ -159,6 +159,86 @@
                     </result>
                 </results>
             </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_replace</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_replace_fail</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_errno</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_channels</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_restore</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_clsact</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_rollback</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
         </test>
 
         <test name="txq" type="script">

@@ -116,6 +116,13 @@
                 <value>old_tapi</value>
                 <value>restore_add</value>
                 <value>restore_del</value>
+                <value>mqprio</value>
+                <value>mqprio_replace</value>
+                <value>mqprio_replace_fail</value>
+                <value>mqprio_errno</value>
+                <value>mqprio_channels</value>
+                <value>mqprio_restore</value>
+                <value>mqprio_clsact</value>
             </arg>
         </run>
 
@@ -134,6 +141,23 @@
             </arg>
             <arg name="test_case">
                 <value>rollback</value>
+                <value>default</value>
+            </arg>
+        </run>
+
+        <!--
+            mqprio_rollback ends with an mqprio root on its veth pair in the
+            same way, and needs its own default right after it: the
+            rollback of each test is checked by the iteration that follows
+            it, before another test leaves anything.
+        -->
+        <run>
+            <script name="qdisc" track_conf="silent"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>mqprio_rollback</value>
                 <value>default</value>
             </arg>
         </run>
