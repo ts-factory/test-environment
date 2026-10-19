@@ -32,6 +32,61 @@ typedef enum conf_qdisc_parent {
     CONF_QDISC_PARENT_NUM,
 } conf_qdisc_parent;
 
+/** Number of priorities of the mqprio map (TC_QOPT_BITMASK + 1) */
+#define CONF_MQPRIO_PRIOS   16
+
+/** Maximum number of mqprio traffic classes (TC_QOPT_MAX_QUEUE) */
+#define CONF_MQPRIO_MAX_TC  16
+
+/** mqprio mode (TCA_MQPRIO_MODE) */
+typedef enum conf_mqprio_mode {
+    /** Not sent */
+    CONF_MQPRIO_MODE_NONE,
+    /** TC_MQPRIO_MODE_DCB */
+    CONF_MQPRIO_MODE_DCB,
+    /** TC_MQPRIO_MODE_CHANNEL */
+    CONF_MQPRIO_MODE_CHANNEL,
+} conf_mqprio_mode;
+
+/** mqprio shaper (TCA_MQPRIO_SHAPER) */
+typedef enum conf_mqprio_shaper {
+    /** Not sent */
+    CONF_MQPRIO_SHAPER_NONE,
+    /** TC_MQPRIO_SHAPER_DCB */
+    CONF_MQPRIO_SHAPER_DCB,
+    /** TC_MQPRIO_SHAPER_BW_RATE */
+    CONF_MQPRIO_SHAPER_BW_RLIMIT,
+} conf_mqprio_shaper;
+
+/**
+ * mqprio configuration of a root qdisc. All zeros is the state of a qdisc
+ * of another kind: no TCs; mode, shaper and rates not sent.
+ */
+typedef struct conf_mqprio {
+    /** Hardware offload: requested, or read, what the driver left */
+    bool hw;
+    /** Mode */
+    conf_mqprio_mode mode;
+    /** Shaper */
+    conf_mqprio_shaper shaper;
+    /** Number of TCs */
+    uint8_t num_tc;
+    /** TC of a priority */
+    uint8_t map[CONF_MQPRIO_PRIOS];
+    /** Number of Tx queues of a TC */
+    uint16_t count[CONF_MQPRIO_MAX_TC];
+    /** First Tx queue of a TC */
+    uint16_t offset[CONF_MQPRIO_MAX_TC];
+    /** Minimum rates are sent */
+    bool send_min_rate;
+    /** Maximum rates are sent */
+    bool send_max_rate;
+    /** Minimum rates of TCs, bytes/s */
+    uint64_t min_rate[CONF_MQPRIO_MAX_TC];
+    /** Maximum rates of TCs, bytes/s */
+    uint64_t max_rate[CONF_MQPRIO_MAX_TC];
+} conf_mqprio;
+
 /** State of one qdisc instance: read from the kernel, or pending */
 typedef struct conf_qdisc {
     /**
@@ -63,6 +118,12 @@ typedef struct conf_qdisc {
      * of the kind; pending, those values with the ones set in the group
      */
     te_kvpair_h params;
+    /**
+     * mqprio configuration: read, as the kernel reports it (zeros for
+     * other kinds); pending, with the values set in the group, whatever
+     * the kind (it is checked at commit)
+     */
+    conf_mqprio mqprio;
 } conf_qdisc;
 
 /** A qdisc attached below the root qdisc (e.g. one per Tx queue) */

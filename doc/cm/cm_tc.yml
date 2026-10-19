@@ -53,15 +53,16 @@
            absent instance succeeds.
 
          Commit. The instance is a unit: its changes in a configuration
-         group (value and parameters) are applied at the commit, and a
-         restore from a backup sets and commits it once.
+         group (value, parameters and mqprio leaves) are applied at the
+         commit, and a restore from a backup sets and commits it once.
          - an unchanged instance sends nothing;
          - a netem or tbf qdisc of an unchanged kind is changed in place,
            in one request;
-         - otherwise the qdisc is deleted and the new one is created with
-           a handle chosen by the kernel; if the kernel refuses it, the
-           previous qdisc is recreated when possible and the error is
-           returned;
+         - otherwise (e.g. any change of mqprio, which the kernel cannot
+           change in place) the qdisc is deleted and the new one is
+           created with a handle chosen by the kernel; if the kernel
+           refuses it, the previous qdisc is recreated when possible and
+           the error is returned;
          - an empty kind fails with TE_EINVAL and a kind that cannot be
            created with TE_EOPNOTSUPP, before any request; kernel errors
            are returned as they are (TE_OS_RC).
@@ -77,8 +78,8 @@
 
          Name: root or clsact
          Value: Kind of the qdisc:
-                - root: netem or tbf can be created; another kind is
-                  listed as it is;
+                - root: mqprio, netem or tbf can be created; another
+                  kind is listed as it is;
                 - clsact: clsact (a legacy ingress qdisc reads ingress).
 
     - oid: "/agent/interface/tc/qdisc/handle"
@@ -156,6 +157,145 @@
                   name for one linked outside TE (tc and libbpf name
                   their filters), "" when there is none or the filters
                   cannot be read (the error is logged).
+
+    - oid: "/agent/interface/tc/qdisc/mqprio"
+      access: read_only
+      type: none
+      d: |
+         mqprio configuration of the root qdisc. Listed under the root
+         instance whatever its kind, with every priority of map and
+         every TC of tc, so that a restore of an mqprio root can set the
+         leaves after a test has changed the kind of the root. When the
+         kind is not mqprio, the leaves read 0 or "", and setting them
+         takes effect only if the kind is mqprio at the commit.
+
+         Read as the kernel reports it, which it builds from the state
+         of the interface, not from the request:
+         - once the Tx queues are reduced, priorities 1..15 mapped to a
+           TC whose queue range no longer fits read TC 0 (priority 0 is
+           never remapped), and num_tc reads 0 only when the range of
+           TC 0 no longer fits;
+         - the map also reads what a driver has changed.
+         Such a qdisc is not equal to the configuration it was created
+         with, so setting that configuration again re-creates it.
+
+         Checked at the commit, since the leaves are set in any order:
+         - num_tc in 1..16, every priority mapped to a TC below num_tc;
+         - mode, shaper and rates need hw 1; rates need the bw_rlimit
+           shaper.
+         A configuration that fails the checks is refused with TE_EINVAL
+         before any request; queues the interface does not have are
+         refused by the kernel (TE_EINVAL as well).
+
+         Committing the configuration the kernel reports sends nothing:
+         compared are hw, mode, shaper, num_tc, send_min_rate,
+         send_max_rate, the whole map, the queues of the TCs below
+         num_tc and their rates when they are sent.
+
+         Support:
+         - an agent built without libnl mqprio support (libnl 3.2.27)
+           refuses to create mqprio with TE_EOPNOTSUPP;
+         - a kernel without sch_mqprio refuses with TE_ENOENT;
+         - an agent built with kernel headers older than Linux 4.15
+           reads mode, shaper and the rates as not sent, and refuses
+           mode and shaper with TE_EINVAL.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/hw"
+      access: read_write
+      type: bool
+      d: |
+         Hardware offload: 1 to request it. Reads what the driver left:
+         this is the only report of an offloaded mqprio (the kernel never
+         reports TCA_HW_OFFLOAD for it).
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/mode"
+      access: read_write
+      type: string
+      d: |
+         Mode (TCA_MQPRIO_MODE): "" (not sent), dcb or channel.
+         Anything but "" needs hw 1.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/shaper"
+      access: read_write
+      type: string
+      d: |
+         Shaper (TCA_MQPRIO_SHAPER): "" (not sent), dcb or bw_rlimit.
+         Anything but "" needs hw 1.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/num_tc"
+      access: read_write
+      type: uint8
+      d: |
+         Number of traffic classes, 1..16 (reads 0 when the kernel
+         reports no traffic classes).
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/send_min_rate"
+      access: read_write
+      type: bool
+      d: |
+         1: the minimum rates of the TCs below num_tc are sent
+         (TCA_MQPRIO_MIN_RATE64); reads whether the kernel reports them.
+         1 needs hw 1 and the bw_rlimit shaper.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/send_max_rate"
+      access: read_write
+      type: bool
+      d: |
+         1: the maximum rates of the TCs below num_tc are sent
+         (TCA_MQPRIO_MAX_RATE64); reads whether the kernel reports them.
+         1 needs hw 1 and the bw_rlimit shaper.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/map"
+      access: read_write
+      type: uint8
+      d: |
+         Traffic class of a priority, below num_tc.
+         Name: Priority, 0..15 (always listed)
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/tc"
+      access: read_only
+      type: none
+      d: |
+         Traffic class. The leaves of the TCs from num_tc on are not
+         sent.
+         Name: Traffic class, 0..15 (always listed)
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/tc/count"
+      access: read_write
+      type: uint16
+      d: |
+         Number of Tx queues of the traffic class.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/tc/offset"
+      access: read_write
+      type: uint16
+      d: |
+         First Tx queue of the traffic class.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/tc/min_rate"
+      access: read_write
+      type: uint64
+      d: |
+         Minimum rate of the traffic class in bytes per second, sent when
+         send_min_rate is 1.
+         Name: empty
+
+    - oid: "/agent/interface/tc/qdisc/mqprio/tc/max_rate"
+      access: read_write
+      type: uint64
+      d: |
+         Maximum rate of the traffic class in bytes per second, sent when
+         send_max_rate is 1.
+         Name: empty
 
     - oid: "/agent/interface/tc/txq"
       access: read_only

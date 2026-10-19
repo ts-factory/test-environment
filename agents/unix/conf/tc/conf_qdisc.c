@@ -23,6 +23,7 @@
 #include "rcf_pch_ta_cfg.h"
 
 #include "conf_qdisc.h"
+#include "conf_qdisc_mqprio.h"
 #include "conf_qdisc_params.h"
 #include "conf_tc_nl.h"
 #include "conf_net_if_wrapper.h"
@@ -99,8 +100,6 @@ conf_qdisc_read_cb(struct rtnl_qdisc *nlq, const struct nlattr *options,
     const char *kind = rtnl_tc_get_kind(TC_CAST(nlq));
     conf_qdisc *q;
 
-    UNUSED(options);
-
     if (kind == NULL)
         return;
 
@@ -139,6 +138,8 @@ conf_qdisc_read_cb(struct rtnl_qdisc *nlq, const struct nlattr *options,
     /* NULL if the clone fails: users of q->nl check it */
     q->nl = (struct rtnl_qdisc *)nl_object_clone(OBJ_CAST(nlq));
     conf_qdisc_params_read(kind, nlq, &q->params);
+    if (strcmp(kind, "mqprio") == 0)
+        conf_qdisc_mqprio_read(options, &q->mqprio);
 }
 
 /**
@@ -411,6 +412,7 @@ conf_qdisc_pending(const ta_conf_ctx *ctx, conf_qdisc **q)
     pending->handle = cur->handle;
     te_strlcpy(pending->kind, cur->kind, sizeof(pending->kind));
     te_kvpairs_copy(&pending->params, &cur->params);
+    pending->mqprio = cur->mqprio;
 
     *q = pending;
     return 0;
@@ -712,6 +714,7 @@ conf_qdisc_build_clsact(const conf_qdisc *q, const char *if_name,
 static const conf_qdisc_kind_ops conf_qdisc_kinds[] = {
     { "netem",  CONF_QDISC_PARENT_ROOT,   true,  conf_qdisc_build_params },
     { "tbf",    CONF_QDISC_PARENT_ROOT,   true,  conf_qdisc_build_params },
+    { "mqprio", CONF_QDISC_PARENT_ROOT,   false, conf_qdisc_build_mqprio },
     { "clsact", CONF_QDISC_PARENT_CLSACT, false, conf_qdisc_build_clsact },
 };
 
@@ -839,13 +842,24 @@ conf_qdisc_nl_del(const conf_qdisc *cur, int if_index,
  * Build a request to re-create a qdisc read from the kernel, to put it
  * back if its replacement is refused.
  *
- * @param cur       Qdisc read from the kernel.
+ * @param[in] cur      Qdisc read from the kernel.
+ * @param[in] if_name  Interface name.
  *
  * @return libnl qdisc, or @c NULL if it cannot be re-created.
  */
 static struct rtnl_qdisc *
-conf_qdisc_restore_build(const conf_qdisc *cur)
+conf_qdisc_restore_build(const conf_qdisc *cur, const char *if_name)
 {
+    struct rtnl_qdisc *nl = NULL;
+
+    /* The libnl object of a dumped mqprio has wrong rates */
+    if (strcmp(cur->kind, "mqprio") == 0)
+    {
+        if (conf_qdisc_mqprio_restore_build(cur, if_name, &nl) != 0)
+            return NULL;
+        return nl;
+    }
+
     if (cur->nl == NULL)
         return NULL;
 
@@ -924,10 +938,12 @@ conf_qdisc_commit(const ta_conf_ctx *ctx)
     /*
      * Configurator sends every leaf of the unit at its commit: an
      * unchanged qdisc, even of a kind the agent cannot create, is left
-     * alone.
+     * alone. The mqprio leaves count for an mqprio qdisc only.
      */
     if (base != NULL && strcmp(base->kind, q->kind) == 0 &&
-        TAILQ_EMPTY(&changed))
+        TAILQ_EMPTY(&changed) &&
+        (strcmp(q->kind, "mqprio") != 0 ||
+         conf_qdisc_mqprio_equal(&base->mqprio, &q->mqprio)))
         goto out;
 
     ops = conf_qdisc_kind_ops_find(q->kind, p);
@@ -971,7 +987,7 @@ conf_qdisc_commit(const ta_conf_ctx *ctx)
 
     if (cur != NULL)
     {
-        old = conf_qdisc_restore_build(cur);
+        old = conf_qdisc_restore_build(cur, if_name);
         if (old == NULL ||
             conf_qdisc_nl_msg(old, if_index, p, 0, false,
                               NLM_F_CREATE | NLM_F_EXCL, &old_msg) != 0)
@@ -1036,9 +1052,10 @@ out:
 }
 
 /*
- * The parameters change the pending state of the qdisc instance like its
- * value does, so they are in its tree, under its commit. Their handlers
- * are in conf_qdisc_params.c.
+ * The parameters and mqprio change the pending state of the qdisc
+ * instance like its value does, so they are in its tree, under its
+ * commit. Their handlers are in conf_qdisc_params.c and
+ * conf_qdisc_mqprio.c.
  */
 static const ta_conf_node *const node_tc =
     TA_CONF_NA("tc",
@@ -1050,7 +1067,40 @@ static const ta_conf_node *const node_tc =
             TA_CONF_COLL_STR_RW("param", conf_qdisc_param_get,
                                 conf_qdisc_param_set, conf_qdisc_param_add,
                                 conf_qdisc_param_del,
-                                conf_qdisc_param_list)));
+                                conf_qdisc_param_list),
+            TA_CONF_LIST("mqprio", conf_qdisc_mqprio_list,
+                TA_CONF_RW_BOOL("hw", conf_qdisc_mqprio_hw_get,
+                                conf_qdisc_mqprio_hw_set),
+                TA_CONF_RW_ENUM("mode", conf_qdisc_mqprio_mode_map,
+                                conf_qdisc_mqprio_mode_get,
+                                conf_qdisc_mqprio_mode_set),
+                TA_CONF_RW_ENUM("shaper", conf_qdisc_mqprio_shaper_map,
+                                conf_qdisc_mqprio_shaper_get,
+                                conf_qdisc_mqprio_shaper_set),
+                TA_CONF_RW_UINT8("num_tc", conf_qdisc_mqprio_num_tc_get,
+                                 conf_qdisc_mqprio_num_tc_set),
+                TA_CONF_RW_BOOL("send_min_rate",
+                                conf_qdisc_mqprio_send_min_rate_get,
+                                conf_qdisc_mqprio_send_min_rate_set),
+                TA_CONF_RW_BOOL("send_max_rate",
+                                conf_qdisc_mqprio_send_max_rate_get,
+                                conf_qdisc_mqprio_send_max_rate_set),
+                TA_CONF_RW_COLL_UINT8("map", conf_qdisc_mqprio_map_get,
+                                      conf_qdisc_mqprio_map_set,
+                                      conf_qdisc_mqprio_index_list),
+                TA_CONF_LIST("tc", conf_qdisc_mqprio_index_list,
+                    TA_CONF_RW_UINT16("count",
+                                      conf_qdisc_mqprio_tc_count_get,
+                                      conf_qdisc_mqprio_tc_count_set),
+                    TA_CONF_RW_UINT16("offset",
+                                      conf_qdisc_mqprio_tc_offset_get,
+                                      conf_qdisc_mqprio_tc_offset_set),
+                    TA_CONF_RW_UINT64("min_rate",
+                                      conf_qdisc_mqprio_tc_min_rate_get,
+                                      conf_qdisc_mqprio_tc_min_rate_set),
+                    TA_CONF_RW_UINT64("max_rate",
+                                      conf_qdisc_mqprio_tc_max_rate_get,
+                                      conf_qdisc_mqprio_tc_max_rate_set)))));
 
 /* See the description in conf_qdisc.h */
 te_errno

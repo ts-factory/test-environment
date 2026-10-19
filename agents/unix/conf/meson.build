@@ -164,6 +164,7 @@ if conf.contains('tc')
     sources += files(
         'tc/conf_tc.c',
         'tc/conf_qdisc.c',
+        'tc/conf_qdisc_mqprio.c',
         'tc/conf_qdisc_params.c',
         'tc/conf_tc_nl.c',
         'tc/conf_txq.c',
@@ -189,6 +190,18 @@ if conf.contains('tc')
     endif
     if dep_libnl.found()
         deps += dep_libnl
+        # mqprio support appeared in libnl 3.2.27; without it mqprio
+        # cannot be created (TE_EOPNOTSUPP).
+        h = 'netlink/route/qdisc/mqprio.h'
+        if cc.has_header(h, args: te_cflags, dependencies: dep_libnl)
+            c_args += [ '-DHAVE_' + h.to_upper().underscorify() ]
+        endif
+        # mqprio mode, shaper and rates appeared in Linux 4.15 headers:
+        # without them they read as not sent, and mode and shaper are
+        # refused.
+        if cc.has_header_symbol('linux/pkt_sched.h', 'TCA_MQPRIO_MAX_RATE64')
+            c_args += [ '-DHAVE_TCA_MQPRIO_MAX_RATE64' ]
+        endif
     else
         missed_deps += 'libnl-3.0'
     endif
