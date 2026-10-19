@@ -204,6 +204,21 @@
                     </result>
                 </results>
             </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">xps</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+                <results tags="no_xps" notes="kernel without CONFIG_XPS">
+                    <result value="SKIPPED">
+                        <verdict>The kernel provides no XPS CPU mask</verdict>
+                    </result>
+                </results>
+            </iter>
         </test>
 
         <test name="set_restore" type="script">

@@ -10,8 +10,8 @@
  *
  * @objective Check that the Tx queues of an interface are listed with
  *            the qdiscs the root qdisc attaches to them, their counters,
- *            traffic classes and watchdog timeouts, and that the carrier
- *            changes of an interface are counted.
+ *            traffic classes, watchdog timeouts and XPS CPU masks, and
+ *            that the carrier changes of an interface are counted.
  *
  * The test works on one end of a veth pair it creates, not on the IUT
  * interface, and deletes the pair at the end. A veth has as many Tx
@@ -61,13 +61,62 @@ typedef enum txq_case {
     TXQ_CASE_MQ,
     TXQ_CASE_TBF,
     TXQ_CASE_CARRIER,
+    TXQ_CASE_XPS,
 } txq_case;
 
 #define TXQ_CASE_MAPPING_LIST \
     { "noqueue", TXQ_CASE_NOQUEUE },    \
     { "mq", TXQ_CASE_MQ },              \
     { "tbf", TXQ_CASE_TBF },            \
-    { "carrier", TXQ_CASE_CARRIER }
+    { "carrier", TXQ_CASE_CARRIER },    \
+    { "xps", TXQ_CASE_XPS }
+
+/** XPS CPU mask the xps scenario sets: CPU 0 */
+#define TXQ_XPS_MASK "1"
+
+/**
+ * Check whether an XPS CPU mask maps CPU 0 only, as @ref TXQ_XPS_MASK
+ * does.
+ *
+ * @param mask      Mask as sysfs prints it: groups of hexadecimal digits
+ *                  separated by commas, zero-padded per group, the most
+ *                  significant first.
+ *
+ * @return @c true if @p mask is zeros and commas but its last digit,
+ *         which is @c 1.
+ */
+static bool
+txq_xps_mask_is_cpu0(const char *mask)
+{
+    size_t len = strlen(mask);
+
+    return len > 0 && mask[len - 1] == '1' && strspn(mask, "0,") == len - 1;
+}
+
+/**
+ * Get the XPS CPU mask of a Tx queue of the test interface and check that
+ * the kernel provides it.
+ *
+ * @param ta        Test Agent.
+ * @param txq       Queue number.
+ *
+ * @return Mask, to be freed by the caller.
+ */
+static char *
+txq_xps_get(const char *ta, unsigned int txq)
+{
+    char *mask = NULL;
+
+    CHECK_RC(tapi_cfg_txq_xps_cpus_get(ta, TXQ_TEST_IF, txq, &mask));
+    if (mask[0] == '\0')
+    {
+        free(mask);
+        RING("The kernel provides no XPS CPU mask for Tx queue %u", txq);
+        TEST_SKIP("The kernel provides no XPS CPU mask");
+    }
+
+    return mask;
+}
 
 /**
  * Run a shell command on the IUT and skip the test if it fails.
@@ -207,7 +256,9 @@ main(int argc, char *argv[])
         "- tbf: a qdisc at the class 1:1 of a tbf root is not the qdisc of "
         "Tx queue 0: only mq and mqprio have a class per queue",
         "- carrier: the carrier changes of the interface grow when it goes "
-        "down and up");
+        "down and up",
+        "- xps: the XPS CPU mask of a Tx queue reads back as set, 0 clears "
+        "it, and clearing every queue leaves every mask empty");
     TEST_GET_ENUM_PARAM(test_case, TXQ_CASE_MAPPING_LIST);
 
     TEST_STEP("Create a veth pair, one end of which is tested");
@@ -464,6 +515,75 @@ main(int argc, char *argv[])
                  before, after);
             if (after <= before)
                 TEST_VERDICT("The carrier changes did not grow");
+            break;
+        }
+
+        case TXQ_CASE_XPS:
+        {
+            unsigned int count;
+            unsigned int i;
+            char *mask;
+
+            TEST_STEP("Set 4 Tx channels (or the maximum if it is "
+                      "smaller)");
+            count = txq_channels_set(pco_iut->ta);
+
+            TEST_STEP("Read the XPS CPU mask of Tx queue 0 and skip the "
+                      "test if the kernel provides none");
+            mask = txq_xps_get(pco_iut->ta, 0);
+            RING("Tx queue 0 has the XPS CPU mask '%s'", mask);
+            free(mask);
+
+            TEST_STEP("Map CPU 0 to Tx queue 0 and check that the mask "
+                      "reads back as set");
+            CHECK_RC(tapi_cfg_txq_xps_cpus_set(pco_iut->ta, TXQ_TEST_IF, 0,
+                                               TXQ_XPS_MASK));
+            mask = txq_xps_get(pco_iut->ta, 0);
+            if (!txq_xps_mask_is_cpu0(mask))
+            {
+                RING("Tx queue 0 reads the XPS CPU mask '%s' after '%s' was "
+                     "set", mask, TXQ_XPS_MASK);
+                free(mask);
+                TEST_VERDICT("The XPS mask set on a Tx queue does not read "
+                             "back");
+            }
+            free(mask);
+
+            TEST_STEP("Clear the mask of Tx queue 0 and check that it reads "
+                      "back empty");
+            CHECK_RC(tapi_cfg_txq_xps_cpus_set(pco_iut->ta, TXQ_TEST_IF, 0,
+                                               "0"));
+            mask = txq_xps_get(pco_iut->ta, 0);
+            if (!tapi_cfg_txq_xps_cpus_is_empty(mask))
+            {
+                RING("Tx queue 0 reads the XPS CPU mask '%s' after it was "
+                     "cleared", mask);
+                free(mask);
+                TEST_VERDICT("Clearing the XPS mask of a Tx queue does not "
+                             "read back empty");
+            }
+            free(mask);
+
+            TEST_STEP("Map CPU 0 to every Tx queue, clear the masks of all "
+                      "queues at once and check that every mask is empty");
+            for (i = 0; i < count; i++)
+            {
+                CHECK_RC(tapi_cfg_txq_xps_cpus_set(pco_iut->ta, TXQ_TEST_IF,
+                                                   i, TXQ_XPS_MASK));
+            }
+            CHECK_RC(tapi_cfg_txq_xps_clear_all(pco_iut->ta, TXQ_TEST_IF));
+            for (i = 0; i < count; i++)
+            {
+                mask = txq_xps_get(pco_iut->ta, i);
+                if (!tapi_cfg_txq_xps_cpus_is_empty(mask))
+                {
+                    RING("Tx queue %u keeps the XPS CPU mask '%s'", i, mask);
+                    free(mask);
+                    TEST_VERDICT("A Tx queue keeps its XPS mask after "
+                                 "clearing all");
+                }
+                free(mask);
+            }
             break;
         }
     }

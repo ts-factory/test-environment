@@ -49,6 +49,7 @@
 #include "tapi_cfg_ets.h"
 #include "tapi_cfg_pfc.h"
 #include "tapi_cfg_qdisc.h"
+#include "tapi_rpc_unistd.h"
 
 /**
  * Get the IUT interface: node A of net1.
@@ -235,6 +236,35 @@ add_veth_tags(const char *ta)
     return tapi_tags_add_tag("no_veth_if", "");
 }
 
+/**
+ * Add the TRC tag @c no_xps if the IUT kernel has no XPS (built without
+ * @c CONFIG_XPS): its Tx queues have no @c xps_cpus in sysfs, which that
+ * of the loopback shows. cs/txq checks the mask itself and skips.
+ *
+ * @param iut_rpcs  RPC server on the IUT.
+ *
+ * @return Status code.
+ */
+static te_errno
+add_xps_tags(rcf_rpc_server *iut_rpcs)
+{
+    static const char *path = "/sys/class/net/lo/queues/tx-0/xps_cpus";
+
+    RPC_AWAIT_ERROR(iut_rpcs);
+    if (rpc_access(iut_rpcs, path, RPC_F_OK) == 0)
+        return 0;
+
+    if (RPC_ERRNO(iut_rpcs) != RPC_ENOENT)
+    {
+        ERROR("Failed to check %s on the IUT: %r", path,
+              RPC_ERRNO(iut_rpcs));
+        return RPC_ERRNO(iut_rpcs);
+    }
+
+    RING("The IUT kernel has no XPS: %s does not exist", path);
+    return tapi_tags_add_tag("no_xps", "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -296,6 +326,9 @@ main(int argc, char **argv)
 
     TEST_STEP("Add TRC tags for veth tests which cannot run");
     CHECK_RC(add_veth_tags(iut_rpcs->ta));
+
+    TEST_STEP("Add TRC tags for Tx queue tests which cannot run");
+    CHECK_RC(add_xps_tags(iut_rpcs));
 
     TEST_STEP("Check that the IUT interface has the default root qdisc");
     check_iut_root_qdisc();

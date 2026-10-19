@@ -152,6 +152,7 @@
                 <value>noqueue</value>
                 <value>tbf</value>
                 <value>carrier</value>
+                <value>xps</value>
             </arg>
         </run>
 

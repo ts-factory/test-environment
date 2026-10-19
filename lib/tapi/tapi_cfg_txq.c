@@ -3,8 +3,8 @@
 /** @file
  * @brief Tx queues of an interface
  *
- * Tx queues of an interface: the qdisc counters, traffic class and
- * watchdog timeouts of every queue.
+ * Tx queues of an interface: the qdisc counters, traffic class, watchdog
+ * timeouts and XPS CPU mask of every queue.
  */
 
 #define TE_LGR_USER     "TAPI CFG txq"
@@ -266,4 +266,106 @@ tapi_cfg_txq_tx_timeout_get_all(const char *ta, const char *if_name,
         te_vec_reset(n);
 
     return rc;
+}
+
+/* See the description in tapi_cfg_txq.h */
+te_errno
+tapi_cfg_txq_xps_cpus_get(const char *ta, const char *if_name,
+                          unsigned int txq, char **mask)
+{
+    te_errno rc;
+
+    if (ta == NULL || if_name == NULL || mask == NULL)
+        return TE_RC(TE_TAPI, TE_EINVAL);
+
+    rc = tapi_cfg_txq_sync(ta, if_name);
+    if (rc != 0)
+        return rc;
+
+    return cfg_get_string(mask, TXQ_FMT "/xps_cpus:", ta, if_name, txq);
+}
+
+/* See the description in tapi_cfg_txq.h */
+te_errno
+tapi_cfg_txq_xps_cpus_set(const char *ta, const char *if_name,
+                          unsigned int txq, const char *mask)
+{
+    te_errno rc;
+
+    if (ta == NULL || if_name == NULL || mask == NULL)
+        return TE_RC(TE_TAPI, TE_EINVAL);
+
+    rc = tapi_cfg_txq_sync(ta, if_name);
+    if (rc != 0)
+        return rc;
+
+    rc = cfg_set_instance_fmt(CFG_VAL(STRING, mask), TXQ_FMT "/xps_cpus:",
+                              ta, if_name, txq);
+    if (rc != 0)
+    {
+        ERROR("Failed to set the XPS CPU mask of Tx queue %u of %s on %s "
+              "to '%s': %r", txq, if_name, ta, mask, rc);
+    }
+
+    return rc;
+}
+
+/* See the description in tapi_cfg_txq.h */
+bool
+tapi_cfg_txq_xps_cpus_is_empty(const char *mask)
+{
+    if (mask == NULL)
+        return true;
+
+    for (; *mask != '\0'; mask++)
+    {
+        if (*mask != '0' && *mask != ',')
+            return false;
+    }
+
+    return true;
+}
+
+/* See the description in tapi_cfg_txq.h */
+te_errno
+tapi_cfg_txq_xps_clear_all(const char *ta, const char *if_name)
+{
+    unsigned int n;
+    unsigned int i;
+    char *mask;
+    te_errno rc;
+
+    if (ta == NULL || if_name == NULL)
+        return TE_RC(TE_TAPI, TE_EINVAL);
+
+    rc = tapi_cfg_txq_count(ta, if_name, &n);
+    if (rc != 0)
+        return rc;
+
+    for (i = 0; i < n; i++)
+    {
+        rc = cfg_get_string(&mask, TXQ_FMT "/xps_cpus:", ta, if_name, i);
+        if (rc != 0)
+            return rc;
+
+        if (tapi_cfg_txq_xps_cpus_is_empty(mask))
+        {
+            free(mask);
+            continue;
+        }
+
+        RING("Clear the XPS CPU mask '%s' of Tx queue %u of %s on %s", mask,
+             i, if_name, ta);
+        free(mask);
+        rc = cfg_set_instance_fmt(CFG_VAL(STRING, "0"), TXQ_FMT "/xps_cpus:",
+                                  ta, if_name, i);
+        if (rc != 0)
+        {
+            ERROR("Failed to clear the XPS CPU mask of Tx queue %u of %s on "
+                  "%s: %r", i, if_name, ta, rc);
+            return rc;
+        }
+    }
+
+    return 0;
 }
