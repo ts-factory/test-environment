@@ -4,6 +4,7 @@
 tests = [
     'changed',
     'dcbx',
+    'dcb_mqprio',
     'dir',
     'ets',
     'key',

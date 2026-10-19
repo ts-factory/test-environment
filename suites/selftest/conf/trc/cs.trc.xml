@@ -46,6 +46,20 @@
             </iter>
         </test>
 
+        <test name="dcb_mqprio" type="script">
+            <objective>Check setting ETS and mqprio together</objective>
+            <notes/>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <notes/>
+                <results tags="no_ets">
+                    <result value="SKIPPED">
+                        <verdict>ETS is not supported by the interface</verdict>
+                    </result>
+                </results>
+            </iter>
+        </test>
+
         <test name="qdisc" type="script">
             <objective>Check root and clsact qdisc support in Configurator</objective>
             <notes/>
