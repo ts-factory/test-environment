@@ -23,6 +23,7 @@ tests = [
     'process_group',
     'process_output',
     'process_ping',
+    'qdisc',
     'set_restore',
     'ta_conf_demo',
     'ts_subtree',

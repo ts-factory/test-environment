@@ -46,6 +46,121 @@
             </iter>
         </test>
 
+        <test name="qdisc" type="script">
+            <objective>Check root and clsact qdisc support in Configurator</objective>
+            <notes/>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">default</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">foreign_root</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">netem</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">tbf</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">kind_switch</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">default_del</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">clsact</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">old_tapi</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">restore_add</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">restore_del</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">rollback</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+        </test>
+
         <test name="set_restore" type="script">
             <objective>Check configurator set and rollback by accessing /proc/sys</objective>
             <notes/>

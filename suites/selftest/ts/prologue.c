@@ -48,6 +48,44 @@
 #include "tapi_cfg_dcbx.h"
 #include "tapi_cfg_ets.h"
 #include "tapi_cfg_pfc.h"
+#include "tapi_cfg_qdisc.h"
+
+/**
+ * Get the IUT interface: node A of net1.
+ *
+ * @param[out] oid  Parsed OID of the interface instance, to be freed with
+ *                  cfg_free_oid().
+ *
+ * @return Status code.
+ */
+static te_errno
+get_iut_if(cfg_oid **oid)
+{
+    char *if_oid = NULL;
+    cfg_oid *o;
+    te_errno rc;
+
+    rc = cfg_get_instance_string_fmt(&if_oid, "/net:net1/node:A");
+    if (rc != 0)
+    {
+        ERROR("Failed to get the IUT interface: %r", rc);
+        return rc;
+    }
+
+    o = cfg_convert_oid_str(if_oid);
+    if (o == NULL || !o->inst || o->len != 3 ||
+        strcmp(cfg_oid_inst_subid(o, 2), "interface") != 0)
+    {
+        ERROR("IUT node '%s' is not an agent interface", if_oid);
+        cfg_free_oid(o);
+        free(if_oid);
+        return TE_RC(TE_TAPI, TE_EINVAL);
+    }
+
+    free(if_oid);
+    *oid = o;
+    return 0;
+}
 
 /**
  * Add TRC tags telling which DCB tests cannot run:
@@ -74,27 +112,14 @@ add_dcb_tags(rcf_rpc_server *iut_rpcs)
         { "ETS", "no_ets", tapi_cfg_ets_is_present },
         { "PFC", "no_pfc", tapi_cfg_pfc_is_present },
     };
-    char *if_oid = NULL;
     cfg_oid *oid = NULL;
     unsigned int i;
     bool present;
     te_errno rc;
 
-    rc = cfg_get_instance_string_fmt(&if_oid, "/net:net1/node:A");
+    rc = get_iut_if(&oid);
     if (rc != 0)
-    {
-        ERROR("Failed to get the IUT interface: %r", rc);
         return rc;
-    }
-
-    oid = cfg_convert_oid_str(if_oid);
-    if (oid == NULL || !oid->inst || oid->len != 3 ||
-        strcmp(cfg_oid_inst_subid(oid, 2), "interface") != 0)
-    {
-        ERROR("IUT node '%s' is not an agent interface", if_oid);
-        rc = TE_RC(TE_TAPI, TE_EINVAL);
-        goto out;
-    }
 
     for (i = 0; i < TE_ARRAY_LEN(features); i++)
     {
@@ -106,8 +131,8 @@ add_dcb_tags(rcf_rpc_server *iut_rpcs)
 
         if (!present)
         {
-            RING("IUT interface '%s' does not provide %s", if_oid,
-                 features[i].name);
+            RING("IUT interface '%s' does not provide %s",
+                 CFG_OID_GET_INST_NAME(oid, 2), features[i].name);
             rc = tapi_tags_add_tag(features[i].tag, "");
             if (rc != 0)
                 goto out;
@@ -122,14 +147,51 @@ add_dcb_tags(rcf_rpc_server *iut_rpcs)
 
 out:
     cfg_free_oid(oid);
-    free(if_oid);
     return rc;
 }
 
 /**
+ * Check that the root qdisc of the IUT interface is the kernel default or
+ * of a kind TE can create. If a test deleted or replaced a root qdisc
+ * which existed before the tests, Configurator restore could not put
+ * back one of another kind (e.g. pfifo). A configuration which does not
+ * provide the tc subtree reads as the default root.
+ */
+static void
+check_iut_root_qdisc(void)
+{
+    tapi_cfg_qdisc_kind_t kind = TAPI_CFG_QDISC_KIND_UNKNOWN;
+    cfg_oid *oid = NULL;
+    te_errno rc;
+
+    CHECK_RC(get_iut_if(&oid));
+
+    rc = tapi_cfg_qdisc_root_get_kind(CFG_OID_GET_INST_NAME(oid, 1),
+                                      CFG_OID_GET_INST_NAME(oid, 2), &kind);
+    if (rc != 0)
+    {
+        ERROR("Failed to get the root qdisc of '%s': %r",
+              CFG_OID_GET_INST_NAME(oid, 2), rc);
+    }
+    else if (kind != TAPI_CFG_QDISC_KIND_DEFAULT)
+    {
+        RING("The IUT interface '%s' has a root qdisc of kind '%s'",
+             CFG_OID_GET_INST_NAME(oid, 2),
+             kind == TAPI_CFG_QDISC_KIND_OTHER ?
+                 "other" : tapi_cfg_qdisc_kind2str(kind));
+    }
+    cfg_free_oid(oid);
+
+    CHECK_RC(rc);
+    if (kind == TAPI_CFG_QDISC_KIND_OTHER)
+        TEST_FAIL("The IUT interface has a root qdisc of a kind TE cannot "
+                  "create; restore cannot put it back");
+}
+
+/**
  * Add the TRC tag @c no_veth_if if the IUT cannot create the veth pair
- * which cs/vlan_egress_qos needs (for example, without
- * @c CAP_NET_ADMIN). The test checks the same and skips.
+ * which cs/vlan_egress_qos and cs/qdisc need (for example, without
+ * @c CAP_NET_ADMIN). The tests check the same and skip.
  *
  * @param ta    Test Agent of the IUT.
  *
@@ -234,6 +296,9 @@ main(int argc, char **argv)
 
     TEST_STEP("Add TRC tags for veth tests which cannot run");
     CHECK_RC(add_veth_tags(iut_rpcs->ta));
+
+    TEST_STEP("Check that the IUT interface has the default root qdisc");
+    check_iut_root_qdisc();
 
     /* Print /local: subtree to see which TRC tags have been added */
     CHECK_RC(rc = cfg_tree_print(NULL, TE_LL_RING, "/local:%s", ""));
