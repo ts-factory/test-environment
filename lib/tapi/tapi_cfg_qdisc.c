@@ -479,7 +479,7 @@ tapi_cfg_qdisc_root_add(const char *ta, const char *if_name,
     }
     if (kind == TAPI_CFG_QDISC_KIND_MQPRIO)
     {
-        ERROR("mqprio needs its configuration, which this TAPI does not set");
+        ERROR("mqprio needs its configuration: use tapi_cfg_mqprio_add()");
         return TE_RC(TE_TAPI, TE_EOPNOTSUPP);
     }
 
@@ -792,7 +792,8 @@ tapi_cfg_qdisc_set_kind(const char *ta, const char *if_name,
     }
     if (kind == TAPI_CFG_QDISC_KIND_MQPRIO)
     {
-        ERROR("mqprio needs its configuration, which this TAPI does not set");
+        ERROR("mqprio needs its configuration: use tapi_cfg_mqprio_add() "
+              "or tapi_cfg_mqprio_set()");
         return TE_RC(TE_TAPI, TE_EOPNOTSUPP);
     }
 

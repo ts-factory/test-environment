@@ -247,8 +247,7 @@ extern te_errno tapi_cfg_qdisc_root_get_handle(const char *ta,
  * @retval TE_EINVAL    An argument is @c NULL, or @p kind is not a kind of
  *                      a root qdisc.
  * @retval TE_EOPNOTSUPP @p kind is @c TAPI_CFG_QDISC_KIND_MQPRIO: mqprio
- *                      needs its configuration, which this TAPI does not
- *                      set.
+ *                      needs its configuration, use tapi_cfg_mqprio_add().
  * @retval TE_EEXIST    A root qdisc exists (delete it with
  *                      tapi_cfg_qdisc_root_del() first).
  * @retval TE_EBUSY     A qdisc is pending.
@@ -520,8 +519,8 @@ tapi_cfg_qdisc_disable(const char *ta, const char *if_name)
  *                      its parameters, which libnl in the agent refuses
  *                      before any request): the qdisc is left as it was.
  * @retval TE_EOPNOTSUPP @p kind is @c TAPI_CFG_QDISC_KIND_MQPRIO: mqprio
- *                      needs its configuration, which this TAPI does not
- *                      set.
+ *                      needs its configuration, use tapi_cfg_mqprio_add()
+ *                      or tapi_cfg_mqprio_set().
  * @retval TE_EBUSY     A qdisc is pending.
  * @retval TE_EACCES    The qdisc exists, and a local command sequence is
  *                      open in Configurator: nothing is changed.
