@@ -301,6 +301,41 @@
             </iter>
         </test>
 
+        <test name="unit_rollback" type="script">
+            <objective>Check the rollback of a unit in Configurator</objective>
+            <notes/>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mqprio_add</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">ets</arg>
+                <notes/>
+                <results tags="no_ets">
+                    <result value="SKIPPED">
+                        <verdict>ETS is not supported by the interface</verdict>
+                    </result>
+                </results>
+            </iter>
+        </test>
+
         <test name="set_restore" type="script">
             <objective>Check configurator set and rollback by accessing /proc/sys</objective>
             <notes/>

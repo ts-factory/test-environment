@@ -29,6 +29,7 @@ tests = [
     'ts_subtree',
     'txq',
     'uname',
+    'unit_rollback',
     'unused_backup',
     'user',
     'vlan_egress_qos',

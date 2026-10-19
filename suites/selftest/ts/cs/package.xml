@@ -195,6 +195,23 @@
             </arg>
         </run>
 
+        <!--
+            unit_rollback restores its own backup and deletes its veth pair
+            at the end: track_conf="yes" makes an iteration which leaves
+            the configuration changed DIRTY.
+        -->
+        <run>
+            <script name="unit_rollback" track_conf="yes"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT},if:'iut_if'}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>mqprio</value>
+                <value>mqprio_add</value>
+                <value>ets</value>
+            </arg>
+        </run>
+
         <run>
             <script name="set_restore" track_conf="yes"/>
             <arg name="env">
