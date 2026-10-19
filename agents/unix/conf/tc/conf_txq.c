@@ -5,9 +5,10 @@
  *
  * Tx queues of an interface, listed from sysfs. The qdisc of a queue and
  * its counters come from the qdisc dump of the group (conf_qdisc.c); the
- * traffic class and the watchdog timeouts of a queue from sysfs. Every
- * leaf is volatile and read-only, and reads a value or fails with
- * TE_ENOENT only, which a synchronization takes as an absent instance.
+ * traffic class, the watchdog timeouts and the XPS CPU mask of a queue
+ * from sysfs. Every leaf is volatile; all but the XPS mask are read-only
+ * and read a value or fail with @c TE_ENOENT only, which a
+ * synchronization takes as an absent instance.
  */
 
 #define TE_LGR_USER     "Unix Conf TC"
@@ -40,8 +41,16 @@
 /** Prefix of the sysfs directory of a Tx queue in @ref CONF_TXQ_SYS_DIR */
 #define CONF_TXQ_DIR_PREFIX "tx-"
 
-/** Size of the buffer a sysfs value of a queue is read into */
-#define CONF_TXQ_SYS_VALUE_LEN 32
+/**
+ * Size of the buffer a sysfs value of a queue is read into: the longest
+ * value a Configurator get may return. An XPS CPU mask takes 9 characters
+ * per 32 CPUs, so masks of up to about 3600 CPUs fit; a longer one is
+ * truncated by the read and reported as @c "".
+ */
+#define CONF_TXQ_SYS_VALUE_LEN RCF_MAX_VAL
+
+/** sysfs file of the XPS CPU mask of a Tx queue */
+#define CONF_TXQ_XPS_CPUS "xps_cpus"
 
 /**
  * Parse a Tx queue number: an instance name, or the number in the name of
@@ -360,13 +369,70 @@ conf_txq_tx_timeout_get(const ta_conf_ctx *ctx, uint64_t *val)
     return 0;
 }
 
+static te_errno
+conf_txq_xps_cpus_get(const ta_conf_ctx *ctx, te_string *val)
+{
+    char buf[CONF_TXQ_SYS_VALUE_LEN];
+    const char *if_name;
+    unsigned int txq;
+    te_errno rc;
+
+    rc = conf_txq_inst(ctx, &if_name, &txq);
+    if (rc != 0)
+        return rc;
+
+    /*
+     * The kernel refuses the read on a single-queue device and for a
+     * queue outside every traffic class, and the file is absent without
+     * CONFIG_XPS: then the queue has no mask to show.
+     */
+    if (!conf_txq_sys_read(if_name, txq, CONF_TXQ_XPS_CPUS, buf))
+        return 0;
+
+    if (strlen(buf) >= CONF_TXQ_SYS_VALUE_LEN - 1)
+    {
+        /* The length depends only on the number of CPUs: warn once */
+        static bool warned = false;
+
+        if (!warned)
+        {
+            WARN("The XPS CPU mask of Tx queue %u of %s is longer than %d "
+                 "characters, report the masks as empty", txq, if_name,
+                 CONF_TXQ_SYS_VALUE_LEN - 1);
+            warned = true;
+        }
+        return 0;
+    }
+
+    te_string_append(val, "%s", buf);
+    return 0;
+}
+
+static te_errno
+conf_txq_xps_cpus_set(const ta_conf_ctx *ctx, const char *value)
+{
+    const char *if_name;
+    unsigned int txq;
+    te_errno rc;
+
+    rc = conf_txq_inst(ctx, &if_name, &txq);
+    if (rc != 0)
+        return rc;
+
+    return write_sys_value(value,
+                           CONF_TXQ_SYS_DIR "/" CONF_TXQ_DIR_PREFIX "%u/%s",
+                           if_name, txq, CONF_TXQ_XPS_CPUS);
+}
+
 static const ta_conf_node *const node_txq =
     TA_CONF_LIST("txq", conf_txq_list,
         TA_CONF_RO_STR("qdisc", conf_txq_qdisc_get),
         TA_CONF_RO_UINT64("packets", conf_txq_packets_get),
         TA_CONF_RO_UINT64("bytes", conf_txq_bytes_get),
         TA_CONF_RO_INT32("traffic_class", conf_txq_traffic_class_get),
-        TA_CONF_RO_UINT64("tx_timeout", conf_txq_tx_timeout_get));
+        TA_CONF_RO_UINT64("tx_timeout", conf_txq_tx_timeout_get),
+        TA_CONF_RW_STR("xps_cpus", conf_txq_xps_cpus_get,
+                       conf_txq_xps_cpus_set));
 
 /* See the description in conf_txq.h */
 te_errno

@@ -226,3 +226,27 @@
          Transmit watchdog timeouts of the Tx queue
          (queues/tx-<n>/tx_timeout), 0 when the file cannot be read.
          Name: empty
+
+    - oid: "/agent/interface/tc/txq/xps_cpus"
+      access: read_write
+      type: string
+      volatile: true
+      d: |
+         XPS CPU mask of the Tx queue as queues/tx-<n>/xps_cpus prints
+         it: groups of up to 8 hexadecimal digits separated by commas,
+         zero-padded per group, so a mask that maps no CPU is all zeros
+         ("0", "00", "00000000,00000000" depending on the number of
+         CPUs).
+         - "" when the kernel does not provide the mask: a single-queue
+           device, no CONFIG_XPS, or a queue outside every traffic class
+           under mqprio (setting such a queue fails with EINVAL);
+         - setting writes the file; "0" clears the map of the queue;
+         - volatile and never restored: the kernel drops every XPS map
+           of the device whenever its number of traffic classes is set
+           (every mqprio add, replace or remove), and a driver sets the
+           maps again only when it rebuilds its queues.
+         The kernel takes the Tx queue of a packet from the XPS map of
+         the sending CPU before it hashes the flow, so without maps
+         packets spread over the queues of a traffic class by their
+         flow hash.
+         Name: empty
