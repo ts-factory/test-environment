@@ -65,6 +65,7 @@
 
 #include "te_defs.h"
 #include "te_errno.h"
+#include "tapi_dcb_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -245,6 +246,72 @@ extern te_errno tapi_cfg_mqprio_get(const char *ta, const char *if_name,
  *                      Configurator.
  */
 extern te_errno tapi_cfg_mqprio_del(const char *ta, const char *if_name);
+
+/**
+ * Build a DCB-mode mqprio configuration from an ETS configuration.
+ *
+ * The result has hardware offload, @c dcb mode and no shaper. The map
+ * follows @c prio_tc of @p ets (priorities 8..15, which ETS does not
+ * have, are mapped as priority 0); every TC gets one queue, TC @c i at
+ * queue @c i.
+ *
+ * @param[in]  ets      ETS configuration.
+ * @param[in]  num_tc   Number of TCs, 1..16.
+ * @param[out] cfg      mqprio configuration.
+ *
+ * @return Status code.
+ * @retval 0            Success.
+ * @retval TE_EINVAL    An argument is @c NULL, @p num_tc is not in 1..16,
+ *                      or @p ets maps a priority to a TC not below
+ *                      @p num_tc.
+ */
+extern te_errno tapi_cfg_mqprio_from_ets(const tapi_dcb_ets_config *ets,
+                                         unsigned int num_tc,
+                                         tapi_cfg_mqprio *cfg);
+
+/**
+ * Set ETS and then mqprio.
+ *
+ * A driver may check an offloaded DCB-mode mqprio against the ETS
+ * priority map, so ETS goes first. mqprio is created, or replaced if the
+ * root qdisc is mqprio already. A configuration that the agent would
+ * refuse (see tapi_cfg_mqprio_add()) is refused with @c TE_EINVAL before
+ * ETS is changed. If the mqprio step fails, ETS stays as it is set: the
+ * caller, or the Configurator restore, undoes it.
+ *
+ * @param ta        Test Agent.
+ * @param if_name   Interface name.
+ * @param ets       ETS configuration to set.
+ * @param mqprio    mqprio configuration to set.
+ *
+ * @return Status code (see tapi_cfg_ets_set(), tapi_cfg_mqprio_add() and
+ *         tapi_cfg_mqprio_set()).
+ * @retval TE_EINVAL    An argument is @c NULL, or the agent would refuse
+ *                      the mqprio configuration: nothing is changed.
+ */
+extern te_errno tapi_cfg_dcb_mqprio_apply(const char *ta,
+                                          const char *if_name,
+                                          const tapi_dcb_ets_config *ets,
+                                          const tapi_cfg_mqprio *mqprio);
+
+/**
+ * Delete mqprio and then set ETS: the reverse of
+ * tapi_cfg_dcb_mqprio_apply().
+ *
+ * mqprio goes first because whether a driver accepts ETS changes under an
+ * active DCB-mode mqprio is not specified. It is not an error if the root
+ * qdisc is not mqprio.
+ *
+ * @param ta        Test Agent.
+ * @param if_name   Interface name.
+ * @param ets       ETS configuration to set.
+ *
+ * @return Status code (see tapi_cfg_mqprio_del() and tapi_cfg_ets_set()).
+ * @retval TE_EINVAL    An argument is @c NULL: nothing is changed.
+ */
+extern te_errno tapi_cfg_dcb_mqprio_remove(const char *ta,
+                                           const char *if_name,
+                                           const tapi_dcb_ets_config *ets);
 
 #ifdef __cplusplus
 } /* extern "C" */

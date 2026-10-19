@@ -14,6 +14,7 @@
 #include "logger_api.h"
 #include "conf_api.h"
 #include "tapi_cfg_qdisc.h"
+#include "tapi_cfg_ets.h"
 #include "tapi_cfg_mqprio.h"
 
 /** OID format of the mqprio node of the root qdisc */
@@ -544,4 +545,117 @@ tapi_cfg_mqprio_del(const char *ta, const char *if_name)
      * instance, in one request.
      */
     return cfg_del_instance_fmt(false, TAPI_CFG_QDISC_ROOT_FMT, ta, if_name);
+}
+
+/* See the description in tapi_cfg_mqprio.h */
+te_errno
+tapi_cfg_mqprio_from_ets(const tapi_dcb_ets_config *ets,
+                         unsigned int num_tc, tapi_cfg_mqprio *cfg)
+{
+    unsigned int i;
+
+    if (ets == NULL || cfg == NULL)
+        return TE_RC(TE_TAPI, TE_EINVAL);
+
+    if (num_tc == 0 || num_tc > TAPI_CFG_MQPRIO_MAX_TC)
+    {
+        ERROR("Cannot build mqprio from ETS: num_tc %u is not in 1..%d",
+              num_tc, TAPI_CFG_MQPRIO_MAX_TC);
+        return TE_RC(TE_TAPI, TE_EINVAL);
+    }
+
+    for (i = 0; i < TAPI_DCB_NUM_PRIORITIES; i++)
+    {
+        if (ets->prio_tc[i] >= num_tc)
+        {
+            ERROR("Cannot build mqprio from ETS: priority %u is mapped to "
+                  "TC %u, not below num_tc %u", i, ets->prio_tc[i], num_tc);
+            return TE_RC(TE_TAPI, TE_EINVAL);
+        }
+    }
+
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->hw = true;
+    cfg->mode = TAPI_CFG_MQPRIO_MODE_DCB;
+    cfg->shaper = TAPI_CFG_MQPRIO_SHAPER_NONE;
+    cfg->num_tc = num_tc;
+
+    /* 802.1p priorities above 7 are not in ETS: map them as priority 0 */
+    for (i = 0; i < TAPI_CFG_MQPRIO_PRIOS; i++)
+    {
+        cfg->map[i] = i < TAPI_DCB_NUM_PRIORITIES ? ets->prio_tc[i] :
+                                                    ets->prio_tc[0];
+    }
+
+    for (i = 0; i < num_tc; i++)
+    {
+        cfg->count[i] = 1;
+        cfg->offset[i] = i;
+    }
+
+    return 0;
+}
+
+/* See the description in tapi_cfg_mqprio.h */
+te_errno
+tapi_cfg_dcb_mqprio_apply(const char *ta, const char *if_name,
+                          const tapi_dcb_ets_config *ets,
+                          const tapi_cfg_mqprio *mqprio)
+{
+    bool present;
+    te_errno rc;
+
+    if (ta == NULL || if_name == NULL || ets == NULL || mqprio == NULL)
+        return TE_RC(TE_TAPI, TE_EINVAL);
+
+    /* A configuration the agent would refuse does not change ETS */
+    MQPRIO_RC(tapi_cfg_mqprio_check(mqprio));
+
+    rc = tapi_cfg_ets_set(ta, if_name, ets);
+    if (rc != 0)
+    {
+        ERROR("Failed to set ETS before mqprio: %r", rc);
+        return rc;
+    }
+
+    /*
+     * The ETS commit does not make Configurator read the qdiscs again:
+     * tapi_cfg_mqprio_is_present() does, once for the creation or the
+     * replacement.
+     */
+    rc = tapi_cfg_mqprio_is_present(ta, if_name, &present);
+    if (rc == 0)
+    {
+        rc = present ? tapi_cfg_mqprio_commit(ta, if_name, mqprio) :
+                       tapi_cfg_mqprio_add_synced(ta, if_name, mqprio);
+    }
+    if (rc != 0)
+        ERROR("Failed to set mqprio after ETS: %r", rc);
+
+    return rc;
+}
+
+/* See the description in tapi_cfg_mqprio.h */
+te_errno
+tapi_cfg_dcb_mqprio_remove(const char *ta, const char *if_name,
+                           const tapi_dcb_ets_config *ets)
+{
+    te_errno rc;
+
+    /* Checked before mqprio is deleted */
+    if (ta == NULL || if_name == NULL || ets == NULL)
+        return TE_RC(TE_TAPI, TE_EINVAL);
+
+    rc = tapi_cfg_mqprio_del(ta, if_name);
+    if (rc != 0 && TE_RC_GET_ERROR(rc) != TE_ENOENT)
+    {
+        ERROR("Failed to delete mqprio before ETS: %r", rc);
+        return rc;
+    }
+
+    rc = tapi_cfg_ets_set(ta, if_name, ets);
+    if (rc != 0)
+        ERROR("Failed to set ETS after deleting mqprio: %r", rc);
+
+    return rc;
 }
