@@ -18,13 +18,20 @@
 
 #include "conf_tc.h"
 #include "conf_qdisc.h"
+#include "conf_txq.h"
 #include "conf_tc_nl.h"
 
 /* See the description in conf_tc.h */
 te_errno
 ta_unix_conf_tc_init(void)
 {
-    return conf_qdisc_init();
+    te_errno rc;
+
+    rc = conf_qdisc_init();
+    if (rc != 0)
+        return rc;
+
+    return conf_txq_init();
 }
 
 /* See the description in conf_tc.h */

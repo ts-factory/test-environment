@@ -166,6 +166,7 @@ if conf.contains('tc')
         'tc/conf_qdisc.c',
         'tc/conf_qdisc_params.c',
         'tc/conf_tc_nl.c',
+        'tc/conf_txq.c',
         'tc/conf_net_if_wrapper.c',
     )
     # In theory link_whole could be used, but it is indended for

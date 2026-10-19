@@ -156,3 +156,73 @@
                   name for one linked outside TE (tc and libbpf name
                   their filters), "" when there is none or the filters
                   cannot be read (the error is logged).
+
+    - oid: "/agent/interface/tc/txq"
+      access: read_only
+      type: none
+      volatile: true
+      d: |
+         Tx queue of the interface: one instance per
+         /sys/class/net/<interface>/queues/tx-<n>, so every real Tx queue
+         is listed, including those of a device without a qdisc of its
+         own (e.g. veth, whose root qdisc is noqueue).
+         Name: Queue number, from 0
+
+    - oid: "/agent/interface/tc/txq/qdisc"
+      access: read_only
+      type: string
+      volatile: true
+      d: |
+         Kind of the qdisc of the Tx queue: under an mq or mqprio root,
+         the only kinds with a class per Tx queue, the qdisc whose parent
+         is <root major>:<n + 1>. The default root has handle 0, so the
+         parent of its qdiscs is 0:<n + 1>; it has them only when it is
+         mq.
+         Name: empty
+         Value: Kind, or "" when the queue has none: a root of another
+                kind (its classes are not Tx queues), a single-queue
+                device, a device without a qdisc such as veth. Then
+                packets and bytes read 0.
+
+    - oid: "/agent/interface/tc/txq/packets"
+      access: read_only
+      type: uint64
+      volatile: true
+      d: |
+         Packets sent by the qdisc of the Tx queue (its TCA_STATS2 basic
+         counter), 0 when the queue has no qdisc. The qdiscs of the
+         queues are re-created with the root qdisc, and their counters
+         start from 0 then: compare two readings taken under one root.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/bytes"
+      access: read_only
+      type: uint64
+      volatile: true
+      d: |
+         Bytes sent by the qdisc of the Tx queue (its TCA_STATS2 basic
+         counter), 0 when the queue has no qdisc. See packets.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/traffic_class"
+      access: read_only
+      type: int32
+      volatile: true
+      d: |
+         Traffic class of the Tx queue (queues/tx-<n>/traffic_class):
+         - 0 when the device has no traffic classes;
+         - <tc> for a queue of a subordinate device, which the kernel
+           reports as "<tc>-<subordinate>";
+         - -1 when the attribute cannot be read: the kernel refuses it
+           on a single-queue device and for a queue outside every
+           traffic class.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/tx_timeout"
+      access: read_only
+      type: uint64
+      volatile: true
+      d: |
+         Transmit watchdog timeouts of the Tx queue
+         (queues/tx-<n>/tx_timeout), 0 when the file cannot be read.
+         Name: empty
