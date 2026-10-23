@@ -190,8 +190,8 @@ check_iut_root_qdisc(void)
 
 /**
  * Add the TRC tag @c no_veth_if if the IUT cannot create the veth pair
- * which cs/vlan_egress_qos and cs/qdisc need (for example, without
- * @c CAP_NET_ADMIN). The tests check the same and skip.
+ * which cs/vlan_egress_qos, cs/qdisc and cs/txq need (for example,
+ * without @c CAP_NET_ADMIN). The tests check the same and skip.
  *
  * @param ta    Test Agent of the IUT.
  *

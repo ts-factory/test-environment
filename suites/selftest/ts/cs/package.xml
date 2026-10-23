@@ -138,6 +138,38 @@
             </arg>
         </run>
 
+        <!--
+            These txq scenarios delete their veth pair at the end:
+            track_conf="yes" makes an iteration which leaves the
+            configuration changed DIRTY.
+        -->
+        <run>
+            <script name="txq" track_conf="yes"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>noqueue</value>
+                <value>tbf</value>
+                <value>carrier</value>
+            </arg>
+        </run>
+
+        <!--
+            mq allocates its addresses from the IPv4 network pool, which
+            only the rollback after the test frees: track_conf="yes" would
+            mark it DIRTY for that.
+        -->
+        <run>
+            <script name="txq" track_conf="silent"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>mq</value>
+            </arg>
+        </run>
+
         <run>
             <script name="set_restore" track_conf="yes"/>
             <arg name="env">

@@ -161,6 +161,51 @@
             </iter>
         </test>
 
+        <test name="txq" type="script">
+            <objective>Check Tx queue statistics in Configurator</objective>
+            <notes/>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">noqueue</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">mq</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">tbf</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="test_case">carrier</arg>
+                <notes/>
+                <results tags="no_veth_if">
+                    <result value="SKIPPED">
+                        <verdict>Cannot create a veth pair</verdict>
+                    </result>
+                </results>
+            </iter>
+        </test>
+
         <test name="set_restore" type="script">
             <objective>Check configurator set and rollback by accessing /proc/sys</objective>
             <notes/>

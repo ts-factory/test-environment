@@ -27,6 +27,7 @@ tests = [
     'set_restore',
     'ta_conf_demo',
     'ts_subtree',
+    'txq',
     'uname',
     'unused_backup',
     'user',
