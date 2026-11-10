@@ -59,9 +59,6 @@
 /** Bandwidth of TC 0, percent, in the configuration with swapped TCs */
 #define DCB_MQPRIO_TC0_BW_SWAPPED 70
 
-/** Bandwidth of the two Traffic Classes together, percent */
-#define DCB_MQPRIO_BW_ALL 100
-
 /**
  * Make an ETS configuration with two Traffic Classes, both scheduled by
  * ETS. Other Traffic Classes are strict priority with no bandwidth; the
@@ -91,7 +88,7 @@ dcb_mqprio_ets_make(const tapi_dcb_ets_config *origin, bool swap,
     ets->tc_tsa[0] = TAPI_DCB_TSA_ETS;
     ets->tc_tsa[1] = TAPI_DCB_TSA_ETS;
     ets->tc_bw[0] = bw0;
-    ets->tc_bw[1] = DCB_MQPRIO_BW_ALL - bw0;
+    ets->tc_bw[1] = TAPI_DCB_ETS_BW_TOTAL - bw0;
 }
 
 /**

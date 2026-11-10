@@ -32,6 +32,12 @@ extern "C" {
  */
 #define TAPI_DCB_NUM_TCS_MAX TAPI_DCB_NUM_PRIORITIES
 
+/**
+ * Total of the bandwidth percentages of the Traffic Classes with the
+ * ETS TSA (IEEE 802.1Qaz).
+ */
+#define TAPI_DCB_ETS_BW_TOTAL 100
+
 /** @} */
 
 /**

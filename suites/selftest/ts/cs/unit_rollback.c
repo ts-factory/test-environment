@@ -89,9 +89,6 @@
 /** Bandwidth of TC 1 if the equal split is the original configuration */
 #define UNIT_ROLLBACK_TC1_BW_ALT 40
 
-/** Bandwidth of the only Traffic Class, percent */
-#define UNIT_ROLLBACK_TC_BW_ALL 100
-
 /** Scenarios */
 typedef enum unit_rollback_case {
     UNIT_ROLLBACK_CASE_MQPRIO,
@@ -362,7 +359,7 @@ unit_rollback_ets_make(const tapi_dcb_ets_state *origin,
     else if (origin->config.tc_tsa[0] != TAPI_DCB_TSA_ETS)
     {
         target->tc_tsa[0] = TAPI_DCB_TSA_ETS;
-        target->tc_bw[0] = UNIT_ROLLBACK_TC_BW_ALL;
+        target->tc_bw[0] = TAPI_DCB_ETS_BW_TOTAL;
     }
 }
 
