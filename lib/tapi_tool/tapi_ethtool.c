@@ -989,7 +989,7 @@ tapi_ethtool_destroy_report(tapi_ethtool_report *report)
             break;
 
         default:
-            return;
+            break;
     }
 
     te_string_free(&report->err_data);
