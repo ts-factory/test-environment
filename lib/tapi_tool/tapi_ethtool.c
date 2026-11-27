@@ -979,6 +979,9 @@ out:
 void
 tapi_ethtool_destroy_report(tapi_ethtool_report *report)
 {
+    if (report == NULL)
+        return;
+
     switch (report->cmd)
     {
         case TAPI_ETHTOOL_CMD_STATS:
