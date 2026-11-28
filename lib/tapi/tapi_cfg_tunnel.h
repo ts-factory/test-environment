@@ -25,33 +25,33 @@
 extern "C" {
 #endif
 
-/** List of supported tunnels */
+/** List of supported tunnels. */
 typedef enum tapi_cfg_tunnel_type {
     TAPI_CFG_TUNNEL_TYPE_VXLAN,
 } tapi_cfg_tunnel_type;
 
 typedef struct tapi_cfg_tunnel_vxlan {
-    /** Source IP address (can't be @c NULL) */
+    /** Source IP address (cannot be @c NULL). */
     struct sockaddr *local;
-    /** Unicast or multicast destination IP address (can't be @c NULL) */
+    /** Unicast or multicast destination IP address (cannot be @c NULL). */
     struct sockaddr *remote;
-    /** Physical interface (can't be @c NULL) */
+    /** Physical interface (cannot be @c NULL). */
     char *if_name;
-    /** Virtual Network Identifier */
+    /** Virtual Network Identifier. */
     int32_t vni;
-    /** UDP destination port (@c 4789 by default) */
+    /** UDP destination port (@c 4789 by default). */
     uint16_t port;
 } tapi_cfg_tunnel_vxlan;
 
-/** Tunnel configuration */
+/** Tunnel configuration. */
 typedef struct tapi_cfg_tunnel {
-    /** Tunnel name (can't be @c NULL) */
+    /** Tunnel name (cannot be @c NULL). */
     char *tunnel_name;
-    /** Tunnel type (@sa tapi_cfg_tunnel_type) */
+    /** Tunnel type (@sa tapi_cfg_tunnel_type). */
     enum tapi_cfg_tunnel_type type;
-    /** Tunnel status (if @c 1 created or @c 0) */
+    /** Tunnel status (if @c 1 created or @c 0). */
     bool status;
-    /** Tunnel specific information */
+    /** Tunnel specific information. */
     union {
         tapi_cfg_tunnel_vxlan vxlan;
     };
@@ -116,6 +116,7 @@ extern te_errno tapi_cfg_tunnel_get(const char *ta,
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
+
 #endif /* !__TE_TAPI_CFG_TUNNEL_H__ */
 
 /**@} <!-- END tapi_conf_tunnel --> */
