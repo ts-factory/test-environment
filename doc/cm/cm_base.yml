@@ -117,6 +117,7 @@
         - oid: "/agent/ovs/bridge"
         - oid: "/agent/tap"
         - oid: "/agent/tunnel/geneve"
+        - oid: "/agent/tunnel/ipip"
         - oid: "/agent/tunnel/vxlan"
       d: |
          Network interface
