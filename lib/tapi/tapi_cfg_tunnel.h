@@ -28,6 +28,7 @@ extern "C" {
 /** List of supported tunnels. */
 typedef enum tapi_cfg_tunnel_type {
     TAPI_CFG_TUNNEL_TYPE_VXLAN,
+    TAPI_CFG_TUNNEL_TYPE_IPIP,
 } tapi_cfg_tunnel_type;
 
 /** VxLAN tunnel configuration. */
@@ -44,6 +45,28 @@ typedef struct tapi_cfg_tunnel_vxlan {
     uint16_t port;
 } tapi_cfg_tunnel_vxlan;
 
+/**
+ * IP-in-IP tunnel configuration. IPv4 outer tunnels use Linux ipip or SIT;
+ * IPv6 outer tunnels use ip6tnl with the encapsulation limit option disabled.
+ *
+ * If both endpoints specify a family, they must use the same one. An
+ * @c AF_UNSPEC endpoint is a wildcard in the peer's family, or in IPv4
+ * if both endpoints are unspecified.
+ */
+typedef struct tapi_cfg_tunnel_ipip {
+    /** Local outer address (cannot be @c NULL). */
+    struct sockaddr *local;
+    /** Remote outer address (cannot be @c NULL). */
+    struct sockaddr *remote;
+    /**
+     * Underlying interface name, or @c NULL to let routing select it.
+     * An empty name (@c "") is invalid.
+     */
+    char *if_name;
+    /** Use IPv6 instead of IPv4 for the inner packets. */
+    bool inner_ipv6;
+} tapi_cfg_tunnel_ipip;
+
 /** Tunnel configuration. */
 typedef struct tapi_cfg_tunnel {
     /** Tunnel name (cannot be @c NULL). */
@@ -55,6 +78,7 @@ typedef struct tapi_cfg_tunnel {
     /** Tunnel specific information. */
     union {
         tapi_cfg_tunnel_vxlan vxlan;
+        tapi_cfg_tunnel_ipip ipip;
     };
 } tapi_cfg_tunnel;
 
