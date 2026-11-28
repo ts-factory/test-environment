@@ -30,12 +30,13 @@ typedef enum tapi_cfg_tunnel_type {
     TAPI_CFG_TUNNEL_TYPE_VXLAN,
 } tapi_cfg_tunnel_type;
 
+/** VxLAN tunnel configuration. */
 typedef struct tapi_cfg_tunnel_vxlan {
     /** Source IP address (cannot be @c NULL). */
     struct sockaddr *local;
     /** Unicast or multicast destination IP address (cannot be @c NULL). */
     struct sockaddr *remote;
-    /** Physical interface (cannot be @c NULL). */
+    /** Physical interface (cannot be @c NULL or empty). */
     char *if_name;
     /** Virtual Network Identifier. */
     int32_t vni;
@@ -75,6 +76,8 @@ extern te_errno tapi_cfg_tunnel_add(const char *ta,
  * @param conf          Tunnel configuration.
  *
  * @return Status code
+ *
+ * @note This does not set the administrative interface state to UP.
  */
 extern te_errno tapi_cfg_tunnel_enable(const char *ta,
                                        const tapi_cfg_tunnel *conf);
@@ -86,6 +89,8 @@ extern te_errno tapi_cfg_tunnel_enable(const char *ta,
  * @param conf          Tunnel configuration.
  *
  * @return Status code
+ *
+ * @note The tunnel configuration is preserved.
  */
 extern te_errno tapi_cfg_tunnel_disable(const char *ta,
                                         const tapi_cfg_tunnel *conf);
@@ -108,6 +113,9 @@ extern te_errno tapi_cfg_tunnel_del(const char *ta, const char *tunnel_name);
  * @param conf          Pointer of tunnel configuration to store.
  *
  * @return Status code
+ *
+ * @note On success, the caller must free @c tunnel_name and the selected
+ *       tunnel type's @c local, @c remote and @c if_name fields.
  */
 extern te_errno tapi_cfg_tunnel_get(const char *ta,
                                     const char *tunnel_name,

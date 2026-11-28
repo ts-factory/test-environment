@@ -194,7 +194,7 @@ cfg_tunnel_type_get(const char *ta, const char *tunnel_name,
 {
     size_t i;
 
-    for (i = 0; i < TE_ARRAY_LEN(tapi_cfg_tunnel_types); i++)
+    for (i = 0; tapi_cfg_tunnel_types[i].name != NULL; i++)
     {
         const te_enum_map *type = &tapi_cfg_tunnel_types[i];
 
@@ -255,44 +255,54 @@ tapi_cfg_tunnel_vxlan_setup(const char *ta, const char *vxlan_oid,
 static te_errno
 tapi_cfg_tunnel_vxlan_get(const char *vxlan_oid, tapi_cfg_tunnel_vxlan *conf)
 {
+    tapi_cfg_tunnel_vxlan vxlan = { 0 };
     te_errno rc;
 
-    rc = cfg_tunnel_dev_get(vxlan_oid, &conf->if_name);
+    rc = cfg_tunnel_dev_get(vxlan_oid, &vxlan.if_name);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN device: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_vni_get(vxlan_oid, &conf->vni);
+    rc = cfg_tunnel_vni_get(vxlan_oid, &vxlan.vni);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN VNI: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_remote_get(vxlan_oid, &conf->remote);
+    rc = cfg_tunnel_remote_get(vxlan_oid, &vxlan.remote);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN remote: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_local_get(vxlan_oid, &conf->local);
+    rc = cfg_tunnel_local_get(vxlan_oid, &vxlan.local);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN local: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_port_get(vxlan_oid, &conf->port);
+    rc = cfg_tunnel_port_get(vxlan_oid, &vxlan.port);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN port: %r", rc);
-        return rc;
+        goto fail;
     }
 
+    *conf = vxlan;
     return 0;
+
+fail:
+
+    free(vxlan.if_name);
+    free(vxlan.local);
+    free(vxlan.remote);
+
+    return rc;
 }
 
 /* See description in tapi_cfg_tunnel.h */
@@ -417,13 +427,14 @@ te_errno
 tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
                     tapi_cfg_tunnel *conf)
 {
+    tapi_cfg_tunnel res = { 0 };
     char oid[CFG_OID_MAX];
     te_errno rc;
 
     if (ta == NULL || conf == NULL || tunnel_name == NULL)
         return TE_RC(TE_TAPI, TE_EINVAL);
 
-    rc = cfg_tunnel_type_get(ta, tunnel_name, &conf->type);
+    rc = cfg_tunnel_type_get(ta, tunnel_name, &res.type);
     if (rc != 0)
     {
         ERROR("Failed to get tunnel '%s' type: %r", tunnel_name, rc);
@@ -431,19 +442,19 @@ tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
     }
 
     TE_SPRINTF(oid, TE_CFG_TA_TNL,
-               ta, tapi_cfg_tunnel_type2str(conf->type), tunnel_name);
+               ta, tapi_cfg_tunnel_type2str(res.type), tunnel_name);
 
-    rc = cfg_tunnel_status_get(oid, &conf->status);
+    rc = cfg_tunnel_status_get(oid, &res.status);
     if (rc != 0)
     {
         ERROR("Failed to get tunnel '%s' status: %r", tunnel_name, rc);
         return rc;
     }
 
-    switch (conf->type)
+    switch (res.type)
     {
         case TAPI_CFG_TUNNEL_TYPE_VXLAN:
-            rc = tapi_cfg_tunnel_vxlan_get(oid, &conf->vxlan);
+            rc = tapi_cfg_tunnel_vxlan_get(oid, &res.vxlan);
             break;
 
         default:
@@ -452,7 +463,11 @@ tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
     }
 
     if (rc == 0)
-        conf->tunnel_name = TE_STRDUP(tunnel_name);
+    {
+        res.tunnel_name = TE_STRDUP(tunnel_name);
+
+        *conf = res;
+    }
 
     return rc;
 }
