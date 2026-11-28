@@ -16,6 +16,56 @@
          Tunnel controls root.
          Name: none
 
+    - oid: "/agent/tunnel/ipip"
+      access: read_create
+      type: int32
+      depends:
+        - oid: "/agent/rsrc"
+      d: |
+         IP-in-IP tunnel interface. Only tunnels configured through this
+         subtree are listed. Outer endpoints must use the same IP family
+         when the tunnel is enabled. IPv4 outer tunnels use ipip or SIT;
+         IPv6 outer tunnels use ip6tnl with the tunnel encapsulation limit
+         option disabled (encaplimit none). An unset endpoint is a wildcard
+         in the peer's family, or IPv4 if neither endpoint is set.
+         Disable the tunnel before changing its endpoint addresses,
+         underlying device or inner address family.
+         Name: interface name
+         Value: 1 (create the interface) or 0 (remove it from the kernel
+         while keeping its configuration)
+
+    - oid: "/agent/tunnel/ipip/local"
+      access: read_write
+      type: address
+      d: |
+         Source IPv4 or IPv6 address of the outer IP header.
+         Name: none
+         Value: local IPv4 or IPv6 address, or empty if unset
+
+    - oid: "/agent/tunnel/ipip/remote"
+      access: read_write
+      type: address
+      d: |
+         Destination IPv4 or IPv6 address of the outer IP header.
+         Name: none
+         Value: remote IPv4 or IPv6 address, or empty if unset
+
+    - oid: "/agent/tunnel/ipip/dev"
+      access: read_write
+      type: string
+      d: |
+         The physical device to use for tunnel endpoint communication.
+         Name: none
+         Value: empty or physical device OID
+
+    - oid: "/agent/tunnel/ipip/inner_ipv6"
+      access: read_write
+      type: int32
+      d: |
+         Select IPv6 instead of IPv4 for the inner packets.
+         Name: none
+         Value: 0 (IPv4, default) or 1 (IPv6)
+
     - oid: "/agent/tunnel/vxlan"
       access: read_create
       type: int32
