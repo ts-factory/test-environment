@@ -138,12 +138,24 @@ extern te_errno tapi_cfg_tunnel_del(const char *ta, const char *tunnel_name);
  *
  * @return Status code
  *
- * @note On success, the caller must free @c tunnel_name and the selected
- *       tunnel type's @c local, @c remote and @c if_name fields.
+ * @note On success, release the returned configuration with
+ *       tapi_cfg_tunnel_free().
  */
 extern te_errno tapi_cfg_tunnel_get(const char *ta,
                                     const char *tunnel_name,
                                     tapi_cfg_tunnel *conf);
+
+/**
+ * Release the fields allocated by tapi_cfg_tunnel_get() and reset the
+ * configuration to zero. The structure itself is not freed.
+ *
+ * @param conf  Configuration from a successful tapi_cfg_tunnel_get(),
+ *              a zero-initialized configuration, or @c NULL.
+ *
+ * @note Do not pass configurations with borrowed fields, such as input to
+ *       tapi_cfg_tunnel_add().
+ */
+extern void tapi_cfg_tunnel_free(tapi_cfg_tunnel *conf);
 
 #ifdef __cplusplus
 } /* extern "C" */

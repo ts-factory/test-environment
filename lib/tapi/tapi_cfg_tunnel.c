@@ -594,3 +594,33 @@ tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
 
     return rc;
 }
+
+/* See description in tapi_cfg_tunnel.h. */
+void
+tapi_cfg_tunnel_free(tapi_cfg_tunnel *conf)
+{
+    if (conf == NULL)
+        return;
+
+    switch (conf->type)
+    {
+        case TAPI_CFG_TUNNEL_TYPE_VXLAN:
+            free(conf->vxlan.local);
+            free(conf->vxlan.remote);
+            free(conf->vxlan.if_name);
+            break;
+
+        case TAPI_CFG_TUNNEL_TYPE_IPIP:
+            free(conf->ipip.local);
+            free(conf->ipip.remote);
+            free(conf->ipip.if_name);
+            break;
+
+        default:
+            WARN("Unsupported tunnel type %d", conf->type);
+            break;
+    }
+
+    free(conf->tunnel_name);
+    *conf = (tapi_cfg_tunnel){ 0 };
+}
