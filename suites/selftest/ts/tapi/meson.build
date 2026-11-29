@@ -9,6 +9,7 @@ packages = [
     'jobopt',
     'tool',
     'dns',
+    'tunnel',
 ]
 
 install_data([ 'package.xml' ], install_dir: package_dir)
