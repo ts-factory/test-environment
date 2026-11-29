@@ -236,8 +236,8 @@ extern te_errno tapi_bpf_prog_get_list(const char *ta,
 /**
  * Link program to network interface.
  * @note only one program can be linked to interface.
- * @note clsact qdisc must be enabled in order to link BPF
- *       program to TC attach point.
+ * @note clsact qdisc must be added (tapi_cfg_qdisc_clsact_add()) in order
+ *       to link BPF program to TC attach point.
  *
  * @param ta        Test Agent name
  * @param ifname    Interface name

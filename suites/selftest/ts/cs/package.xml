@@ -95,6 +95,82 @@
             </arg>
         </run>
 
+        <!--
+            These qdisc scenarios delete their veth pair, and with it the
+            qdiscs, at the end: track_conf="yes" makes an iteration which
+            leaves the configuration changed DIRTY.
+        -->
+        <run>
+            <script name="qdisc" track_conf="yes"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>default</value>
+                <value>foreign_root</value>
+                <value>netem</value>
+                <value>tbf</value>
+                <value>kind_switch</value>
+                <value>default_del</value>
+                <value>clsact</value>
+                <value>old_tapi</value>
+                <value>restore_add</value>
+                <value>restore_del</value>
+            </arg>
+        </run>
+
+        <!--
+            rollback ends with a netem root on its veth pair and leaves both
+            to the rollback of the configuration history after the test, so
+            default must run right after it: it fails if the pair is left.
+            With track_conf="yes" Tester would mark rollback DIRTY for the
+            changes it leaves; "silent" rolls them back all the same, and
+            the iteration fails if the restore fails.
+        -->
+        <run>
+            <script name="qdisc" track_conf="silent"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>rollback</value>
+                <value>default</value>
+            </arg>
+        </run>
+
+        <!--
+            These txq scenarios delete their veth pair at the end:
+            track_conf="yes" makes an iteration which leaves the
+            configuration changed DIRTY.
+        -->
+        <run>
+            <script name="txq" track_conf="yes"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>noqueue</value>
+                <value>tbf</value>
+                <value>carrier</value>
+                <value>xps</value>
+            </arg>
+        </run>
+
+        <!--
+            mq allocates its addresses from the IPv4 network pool, which
+            only the rollback after the test frees: track_conf="yes" would
+            mark it DIRTY for that.
+        -->
+        <run>
+            <script name="txq" track_conf="silent"/>
+            <arg name="env">
+                <value>{{{'pco_iut':IUT}}}</value>
+            </arg>
+            <arg name="test_case">
+                <value>mq</value>
+            </arg>
+        </run>
+
         <run>
             <script name="set_restore" track_conf="yes"/>
             <arg name="env">

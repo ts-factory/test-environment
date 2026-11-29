@@ -13,98 +13,240 @@
       access: read_only
       type: none
       d: |
-         WEP key0: Double-quoted string of hex digits
+         Traffic Control of the interface
          Name: empty
 
     - oid: "/agent/interface/tc/qdisc"
-      access: read_only
-      type: none
-      d: |
-         Queuing Disciplines entry
-         Name: empty
-
-    - oid: "/agent/interface/tc/qdisc/enabled"
-      access: read_write
-      type: int32
-      d: |
-         Queuing Disciplines disable/enable
-         Name: empty
-         Value: 0 (disabled) or 1 (enabled)
-
-    - oid: "/agent/interface/tc/qdisc/kind"
-      access: read_write
+      access: read_create
       type: string
-      volatile: true
+      unit: true
+      depends:
+        - oid: "/agent/interface/dcb/ets"
+        - oid: "/agent/interface/dcb/pfc"
+        - oid: "/agent/interface/channels/combined/current"
+        - oid: "/agent/interface/channels/other/current"
+        - oid: "/agent/interface/channels/rx/current"
+        - oid: "/agent/interface/channels/tx/current"
+        - oid: "/agent/interface/ring/rx/current"
+        - oid: "/agent/interface/ring/tx/current"
+        - oid: "/agent/interface/mtu"
+        - oid: "/agent/interface/xdp"
+        - oid: "/agent/interface/reset"
       d: |
-         Queuing Disciplines kind: "netem", "tbf", "clsact"
-         Name: empty
-         Value: netem - Network Emulation functionality,
-                tbf - Token Bucket Filter functionality,
-                clsact - dummy qdisc to attach bpf programs
+         Qdisc of the interface managed by TE: the root qdisc (root) or
+         the clsact qdisc the kernel keeps next to it (clsact). The two
+         instances are independent.
 
-    - oid: "/agent/interface/tc/qdisc/parent"
-      access: read_only
-      type: string
-      d: |
-         Queuing Disciplines parent: "root"
-         Name: empty
-         Value: root - The primary and more common is the egress qdisc
+         Listed:
+         - root: when the root qdisc is not the kernel default (handle
+           0), including a root created outside TE (e.g. pfifo), which
+           can be deleted or replaced;
+         - clsact: when a clsact or a legacy ingress qdisc exists.
+
+         Operations:
+         - add: creates a qdisc of the kind given as the value;
+           TE_EEXIST if the qdisc exists;
+         - set: changes the kind, by deleting the qdisc and creating one
+           of the new kind;
+         - delete: deletes the qdisc (clsact: after unlinking its BPF
+           programs), and the kernel default comes back; deleting an
+           absent instance succeeds.
+
+         Commit. The instance is a unit: its changes in a configuration
+         group (value and parameters) are applied at the commit, and a
+         restore from a backup sets and commits it once.
+         - an unchanged instance sends nothing;
+         - a netem or tbf qdisc of an unchanged kind is changed in place,
+           in one request;
+         - otherwise the qdisc is deleted and the new one is created with
+           a handle chosen by the kernel; if the kernel refuses it, the
+           previous qdisc is recreated when possible and the error is
+           returned;
+         - an empty kind fails with TE_EINVAL and a kind that cannot be
+           created with TE_EOPNOTSUPP, before any request; kernel errors
+           are returned as they are (TE_OS_RC).
+
+         Dependencies order a restore after DCB ETS and PFC, channels and
+         rings, so that the qdisc is created over them; a change of the
+         MTU, XDP or a reset synchronizes the qdisc, which the driver may
+         have changed. A dependency on an object that is not registered
+         (DCB, XDP) waits until it is.
+
+         BPF programs attached with tcx are not qdiscs and are not
+         listed; they run before the filters of clsact.
+
+         Name: root or clsact
+         Value: Kind of the qdisc:
+                - root: netem or tbf can be created; another kind is
+                  listed as it is;
+                - clsact: clsact (a legacy ingress qdisc reads ingress).
 
     - oid: "/agent/interface/tc/qdisc/handle"
       access: read_only
       type: string
+      volatile: true
       d: |
-         Queuing Disciplines handle: "1:0"
+         Handle of the qdisc as the kernel reports it, "<major in hex>:"
+         (clsact: "ffff:"). The kernel chooses the major of a root qdisc
+         created by TE.
          Name: empty
-         Value: 1:0 - Unique ID for qdisc
 
     - oid: "/agent/interface/tc/qdisc/param"
       access: read_create
       type: string
-      depends:
-        - oid: "/agent/interface/tc/qdisc/kind"
       d: |
-         Queuing Disciplines kind specific parameters
-         Name:  Available parameters if kind is "netem":
+         Parameter of the qdisc; every parameter of the kind is listed.
+         - reads the kernel value, or the value set in the current
+           configuration group;
+         - adding a parameter is setting it; values are interpreted at
+           the commit of the qdisc, when the kind is final, and a value
+           equal to the kernel one is not a change;
+         - deleting a netem or tbf parameter does nothing (it goes away
+           with the qdisc); deleting a clsact parameter removes the
+           filters of its hook;
+         - in a commit that switches the kind, a parameter of the new
+           kind whose name and value equal those of the old kind (e.g.
+           limit) cannot be told from a leftover and is not sent: to
+           switch kinds with such a parameter, delete the qdisc in its
+           own commit first.
+
+         Name: Parameter of the kind (probabilities are [0.00 - 100.00]%):
+                netem:
                 delay                   - Packet delay in micro seconds
                 jitter                  - Packet delay jitter in micro seconds
                 delay_correlation       - Packet delay correlation probability
-                                          [0.00 - 100.00]%
-
                 loss                    - Packet loss probability
-                                          [0.00 - 100.00]%
                 loss_correlation        - Packet loss correlation probability
-                                          [0.00 - 100.00]%
-
                 duplicate               - Packet duplication probability
-                                          [0.00 - 100.00]%
-                duplicate_correlation   - Packet duplication probability
-                                          [0.00 - 100.00]%
-
-                limit                   - Limit in bytes
+                duplicate_correlation   - Packet duplication correlation
+                                          probability
+                limit                   - Queue limit in packets
                 gap                     - Re-ordering gap in packets
                 reorder_probability     - Re-ordering probability
-                                          [0.00 - 100.00]%
                 reorder_correlation     - Re-ordering correlation probability
-                                          [0.00 - 100.00]%
-
                 corruption_probability  - Corruption probability
-                                          [0.00 - 100.00]%
                 corruption_correlation  - Corruption correlation probability
-                                          [0.00 - 100.00]%
-                Available parameters if kind is "tbf":
-                rate                    - Rate of TBF qdisc in bytes per second
+
+                tbf:
+                rate                    - Rate in bytes per second
                 bucket                  - Size of the bucket in bytes
                 cell                    - Size of a rate cell
                 limit                   - Limit in bytes
                 latency                 - Limit by latency in micro seconds
+                peakrate                - Peak rate in bytes per second
+                mtu                     - Size of the peak rate bucket in bytes
+                - a parameter set to 0 is not sent, so 0 does not turn
+                  off peakrate or mtu: delete and re-create the qdisc;
+                - latency reads 0: the kernel keeps the limit computed
+                  from it;
+                - changing limit and latency in one commit fails with
+                  TE_EEXIST.
 
-                Available parameters if kind is "clsact":
-                bpf_ingress      - Link to BPF program which is attached
-                                   to TC ingress hook on the interface,
-                                   such as /agent:Agt_A/bpf:0/program:foo
-                bpf_egress       - Link to BPF program in Configurator tree
-                                   (e.g. /agent:Agt_A/bpf:0/program:foo),
-                                   which needs to be attached to TC egress hook
-                                   on the interface.
+                clsact:
+                bpf_ingress             - BPF program of the TC ingress hook
+                bpf_egress              - BPF program of the TC egress hook
+                - set to the OID of a program (e.g.
+                  /agent:Agt_A/bpf:0/program:foo): removes every filter
+                  of the hook and links the program as a cls_bpf filter
+                  in direct-action mode named after the OID; an OID that
+                  names no program fails and leaves the hook as it is;
+                - set to "": only removes the filters;
+                - reads the name of the first cls_bpf filter of the hook:
+                  the OID for a program linked by TE, the filter's own
+                  name for one linked outside TE (tc and libbpf name
+                  their filters), "" when there is none or the filters
+                  cannot be read (the error is logged).
 
+    - oid: "/agent/interface/tc/txq"
+      access: read_only
+      type: none
+      volatile: true
+      d: |
+         Tx queue of the interface: one instance per
+         /sys/class/net/<interface>/queues/tx-<n>, so every real Tx queue
+         is listed, including those of a device without a qdisc of its
+         own (e.g. veth, whose root qdisc is noqueue).
+         Name: Queue number, from 0
+
+    - oid: "/agent/interface/tc/txq/qdisc"
+      access: read_only
+      type: string
+      volatile: true
+      d: |
+         Kind of the qdisc of the Tx queue: under an mq or mqprio root,
+         the only kinds with a class per Tx queue, the qdisc whose parent
+         is <root major>:<n + 1>. The default root has handle 0, so the
+         parent of its qdiscs is 0:<n + 1>; it has them only when it is
+         mq.
+         Name: empty
+         Value: Kind, or "" when the queue has none: a root of another
+                kind (its classes are not Tx queues), a single-queue
+                device, a device without a qdisc such as veth. Then
+                packets and bytes read 0.
+
+    - oid: "/agent/interface/tc/txq/packets"
+      access: read_only
+      type: uint64
+      volatile: true
+      d: |
+         Packets sent by the qdisc of the Tx queue (its TCA_STATS2 basic
+         counter), 0 when the queue has no qdisc. The qdiscs of the
+         queues are re-created with the root qdisc, and their counters
+         start from 0 then: compare two readings taken under one root.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/bytes"
+      access: read_only
+      type: uint64
+      volatile: true
+      d: |
+         Bytes sent by the qdisc of the Tx queue (its TCA_STATS2 basic
+         counter), 0 when the queue has no qdisc. See packets.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/traffic_class"
+      access: read_only
+      type: int32
+      volatile: true
+      d: |
+         Traffic class of the Tx queue (queues/tx-<n>/traffic_class):
+         - 0 when the device has no traffic classes;
+         - <tc> for a queue of a subordinate device, which the kernel
+           reports as "<tc>-<subordinate>";
+         - -1 when the attribute cannot be read: the kernel refuses it
+           on a single-queue device and for a queue outside every
+           traffic class.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/tx_timeout"
+      access: read_only
+      type: uint64
+      volatile: true
+      d: |
+         Transmit watchdog timeouts of the Tx queue
+         (queues/tx-<n>/tx_timeout), 0 when the file cannot be read.
+         Name: empty
+
+    - oid: "/agent/interface/tc/txq/xps_cpus"
+      access: read_write
+      type: string
+      volatile: true
+      d: |
+         XPS CPU mask of the Tx queue as queues/tx-<n>/xps_cpus prints
+         it: groups of up to 8 hexadecimal digits separated by commas,
+         zero-padded per group, so a mask that maps no CPU is all zeros
+         ("0", "00", "00000000,00000000" depending on the number of
+         CPUs).
+         - "" when the kernel does not provide the mask: a single-queue
+           device, no CONFIG_XPS, or a queue outside every traffic class
+           under mqprio (setting such a queue fails with EINVAL);
+         - setting writes the file; "0" clears the map of the queue;
+         - volatile and never restored: the kernel drops every XPS map
+           of the device whenever its number of traffic classes is set
+           (every mqprio add, replace or remove), and a driver sets the
+           maps again only when it rebuilds its queues.
+         The kernel takes the Tx queue of a packet from the XPS map of
+         the sending CPU before it hashes the flow, so without maps
+         packets spread over the queues of a traffic class by their
+         flow hash.
+         Name: empty
