@@ -1,0 +1,849 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Konstantin Ushakov
+"""Publish the logs of a running TE test run in Bublik.
+
+Every interval the watcher takes the part of the raw log written so far
+that ends on a message boundary, splits it into raw log bundle fragments
+with the stock rgt tools, generates bublik.json from the same part and
+calls the publish script with a tar holding:
+
+  meta_data.json        the metas file, unchanged
+  bublik.json           results so far
+  live_manifest.json    every fragment and attachment the server must
+                        hold after this upload, with size and sha256
+  live/<name>           fragments that are new or changed
+  attachments/node_id<N>/<file>
+                        new or changed attachments of finished nodes
+
+The script prints the server reply as the last line of its stdout:
+{"status": "ok", ...}, {"status": "resend"} or {"status": "error", ...}.
+Only "ok" makes the manifest the base of the next delta; after anything
+else the next tar carries everything, and so does the first one after
+the loop starts. The exception is a busy reply, an error with
+"retry": true: the server changed nothing, so the next tar is a delta
+against the same acknowledged manifest. When the raw log stops growing,
+one more tar is sent after the last acknowledged one (the server may
+have skipped the import for that one while an earlier import was
+running), then nothing until the raw log grows again.
+
+The pause between cycles is the interval, stretched to five times the
+cycle when cycles are slow. After a cycle that ends in error (a busy
+reply too) it doubles, up to 10 minutes, until a cycle gets "ok" or
+"resend".
+
+The publish script may run for 360 s. That is above the time limits of
+the chain it drives in the Bublik logs-publish setup: the python-ts
+client waits 330 s (curl --max-time), Apache and nginx 300 s, the
+upload CGI 280 s, and publish-logs-unpack.sh waits 220 s at most plus
+the time to extract the tar (see tools/log_server/README.md).
+
+After each cycle a line is printed for the record:
+  cycle seq=N raw=BYTES rebuild=SEC tar=BYTES files=N upload=SEC status=S
+with status ok, resend, error (or another server status) or skipped.
+
+Problems are reported on stderr, never in the exit status: a failure
+when it starts, then one line every 10 failed cycles, and the recovery.
+
+The loop ends on SIGTERM or SIGINT, and also when the process that
+started the watcher ends (a dispatcher killed with SIGKILL cannot stop
+it), which is checked before each cycle and every second of the pause.
+Run "te_live_publish --help" for the options.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+PROG = "te_live_publish"
+DEFAULT_INTERVAL = 30.0
+# How long the publish script may run, above the time limits of the
+# chain it drives (see the module docstring)
+SCRIPT_TIMEOUT = 360.0
+# Longest pause between cycles after errors
+BACKOFF_MAX = 600.0
+# Niceness of the watcher and the tools it runs
+NICENESS = 10
+# A long run of failed cycles is reported once in so many cycles
+FAILURE_REPORT_EVERY = 10
+# How often the pause between cycles checks that the parent is there
+PARENT_CHECK_EVERY = 1.0
+
+# Names the watcher uses in its work directory
+STATE_NAME = "state.json"
+RAW_COPY_NAME = "raw_log"
+INDEX_NAME = "log_idx"
+SORTED_INDEX_NAME = "sorted_log_idx"
+FRAG_DIR_NAME = "fragments"
+MI_NAME = "log.mi"
+BUBLIK_NAME = "bublik.json"
+TAR_NAME = "live.tar"
+TMP_DIR_NAME = "tmp"
+WORK_NAMES = (STATE_NAME, STATE_NAME + ".tmp", RAW_COPY_NAME, INDEX_NAME,
+              SORTED_INDEX_NAME, FRAG_DIR_NAME, MI_NAME, BUBLIK_NAME,
+              TAR_NAME, TMP_DIR_NAME)
+
+# Names allowed under live/ in a live tar
+LIVE_NAME_RE = re.compile(r"[-_.0-9a-zA-Z]{1,128}")
+# What the log server accepts in attachments, see scripts/publish_logs
+# and tools/log_server/publish-logs-unpack.sh (a node directory name is
+# also limited to 128 characters)
+ATTACH_NODE_RE = re.compile(r"node_id([0-9]{1,121})")
+ATTACH_NAME_RE = re.compile(r"[-_.:0-9a-zA-Z]{1,128}")
+
+_warned = set()
+
+
+def log(msg):
+    """Print a diagnostic message. A console that is gone must not end
+    the watcher, so failures to print are ignored."""
+    try:
+        print(f"{PROG}: {msg}", file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+
+def warn_once(msg):
+    """Print a diagnostic message unless it was printed already."""
+    if msg not in _warned:
+        _warned.add(msg)
+        log(msg)
+
+
+def file_entry(path):
+    """Return the manifest entry (size and sha256) of a file."""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return {"size": size, "sha256": digest.hexdigest()}
+
+
+def build_manifest(frag_dir, attach_dir, done_nodes, seq):
+    """Build the live manifest.
+
+    It lists every regular file of the fragment directory and the
+    attachments (attachments/node_id<N>/<file>) of the nodes in
+    done_nodes. Attachments the log server would refuse are skipped with
+    a warning.
+    """
+    files = {}
+    for name in sorted(os.listdir(frag_dir)):
+        path = os.path.join(frag_dir, name)
+        if not os.path.isfile(path) or not LIVE_NAME_RE.fullmatch(name):
+            warn_once(f"Skipped fragment '{path}': not a regular file "
+                      "with an allowed name")
+            continue
+        files[name] = file_entry(path)
+
+    attachments = {}
+    if attach_dir is not None and os.path.isdir(attach_dir):
+        for node in sorted(os.listdir(attach_dir)):
+            node_path = os.path.join(attach_dir, node)
+            match = ATTACH_NODE_RE.fullmatch(node)
+            if match is None or not os.path.isdir(node_path):
+                warn_once(f"Skipped attachment '{node_path}': "
+                          "not a node_id<N> directory")
+                continue
+            if int(match.group(1)) not in done_nodes:
+                continue
+            for name in sorted(os.listdir(node_path)):
+                path = os.path.join(node_path, name)
+                if not os.path.isfile(path):
+                    warn_once(f"Skipped attachment '{path}': "
+                              "not a regular file")
+                elif not ATTACH_NAME_RE.fullmatch(name):
+                    warn_once(f"Skipped attachment '{path}': "
+                              "name not allowed")
+                else:
+                    attachments[f"{node}/{name}"] = file_entry(path)
+
+    return {"version": 1, "seq": seq, "files": files,
+            "attachments": attachments}
+
+
+def delta_names(manifest, acked):
+    """Return the fragment and attachment names to upload.
+
+    These are the names that are new or differ in size or sha256 from
+    the acknowledged manifest, or all names when acked is None.
+    """
+    def changed(section):
+        old = None if acked is None else acked.get(section, {})
+        names = []
+        for name, new in sorted(manifest[section].items()):
+            prev = None if old is None else old.get(name)
+            if (prev is None or prev.get("size") != new["size"]
+                    or prev.get("sha256") != new["sha256"]):
+                names.append(name)
+        return names
+
+    return changed("files"), changed("attachments")
+
+
+def done_node_ids(bublik_json):
+    """Return test_id of the bublik.json nodes that are not INCOMPLETE."""
+    done = set()
+    stack = list(bublik_json.get("iters", []))
+    while stack:
+        node = stack.pop()
+        stack.extend(node.get("iters", []))
+        test_id = node.get("test_id")
+        status = node.get("obtained", {}).get("result", {}).get("status")
+        if isinstance(test_id, int) and status != "INCOMPLETE":
+            done.add(test_id)
+    return done
+
+
+def next_interval(base, cycle_seconds, errors=0):
+    """Return the time to sleep after a cycle.
+
+    A cycle that takes more than a fifth of the base interval stretches
+    it, so that the watcher spends at most that share of the time.
+    After errors cycles in a row that ended in error the pause is
+    doubled that many times, up to BACKOFF_MAX (a pause that is longer
+    already is kept).
+    """
+    pause = max(base, 5 * cycle_seconds)
+    if errors > 0:
+        pause = max(pause, min(BACKOFF_MAX, pause * 2 ** min(errors, 32)))
+    return pause
+
+
+def last_json(stdout):
+    """Return the last non-empty line of stdout parsed as JSON or None."""
+    for line in reversed(stdout.splitlines()):
+        if line.strip():
+            try:
+                return json.loads(line)
+            except ValueError:
+                return None
+    return None
+
+
+def reply_status(reply):
+    """Return the status of a parsed server reply, "error" if none."""
+    status = reply.get("status") if isinstance(reply, dict) else None
+    return status if isinstance(status, str) else "error"
+
+
+def parse_reply(stdout):
+    """Return the status of the server reply printed by a publish script.
+
+    The reply is the last non-empty line, "error" if it cannot be parsed.
+    """
+    return reply_status(last_json(stdout))
+
+
+def complete_prefix(index_path):
+    """Cut a raw log index down to the complete messages.
+
+    The index is "rgt-conv --mode=index" output: one line per message,
+    ending with the message length, which is printed only when the next
+    message has been read, so the last line has none. The last message
+    is left out: it may be the one cut off at the end of the raw log (in
+    that case rgt-conv does not list the cut message at all) or a
+    complete one, which then waits for the next cycle.
+
+    The index file is truncated in place, reading only its tail. Return
+    the offset where the complete part ends in the raw log, or None (the
+    file is left as is) if there is no complete message yet.
+    """
+    with open(index_path, "r+b") as f:
+        pos = f.seek(0, os.SEEK_END)
+        tail = b""
+        chunk = 4096
+        while True:
+            start = max(0, pos - chunk)
+            f.seek(start)
+            tail = f.read(pos - start) + tail
+            pos = start
+            body = tail.rstrip(b"\n")
+            # The last line and, before it, at least the root line and
+            # one message
+            if body.count(b"\n") >= 2:
+                break
+            if pos == 0:
+                return None
+            chunk *= 2
+        last_nl = body.rfind(b"\n")
+        end = int(body[last_nl + 1:].split()[1])
+        f.truncate(pos + last_nl + 1)
+    return end
+
+
+# Children not reaped yet, killed when the watcher is terminated
+_children = set()
+
+
+class Terminated(BaseException):
+    """The watcher got SIGTERM or SIGINT, or its parent has ended."""
+
+
+def on_signal(signum, frame):
+    """End the watcher: unwind to main(), which cleans up."""
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+    raise Terminated()
+
+
+def check_parent(parent):
+    """End the watcher like SIGTERM does if the process that started it
+    (parent, its pid) has ended: the watcher then has another parent."""
+    if os.getppid() != parent:
+        log("The process that started live publishing has ended, "
+            "live publishing stops")
+        raise Terminated()
+
+
+def pause(seconds, parent):
+    """Sleep for the given time, checking every PARENT_CHECK_EVERY
+    seconds that the parent is still there."""
+    deadline = time.monotonic() + seconds
+    while True:
+        check_parent(parent)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, PARENT_CHECK_EVERY))
+
+
+def spawn(args, **kwargs):
+    """Start a child in its own session, so that it can be killed
+    together with everything it starts."""
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
+                            start_new_session=True, **kwargs)
+    _children.add(proc)
+    return proc
+
+
+def kill_group(proc):
+    """Kill a child started by spawn() with its descendants."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+    for f in (proc.stdout, proc.stderr):
+        if f is not None:
+            f.close()
+    _children.discard(proc)
+
+
+def communicate(proc, timeout=None):
+    """Read the output of a child and wait for it, kill it if this does
+    not finish (timeout, termination)."""
+    finished = False
+    try:
+        result = proc.communicate(timeout=timeout)
+        finished = True
+        _children.discard(proc)
+        return result
+    finally:
+        if not finished:
+            kill_group(proc)
+
+
+def text_lines(data):
+    """Return the non-empty lines of a child's output."""
+    if not data:
+        return []
+    return [line.rstrip() for line in data.decode(errors="replace")
+            .splitlines() if line.strip()]
+
+
+def run_script(script, tar_path, timeout):
+    """Run the publish script on a tar.
+
+    Return the reply status, the reply object (None if there is none)
+    and the lines to report: the stderr of the script, then what went
+    wrong, if anything did. A script that fails, runs longer than
+    timeout seconds or prints no reply gives "error".
+    """
+    proc = spawn([script, tar_path], stdout=subprocess.PIPE,
+                 stderr=subprocess.PIPE)
+    try:
+        out, err = communicate(proc, timeout)
+    except subprocess.TimeoutExpired as e:
+        return "error", None, text_lines(e.stderr) + [
+            f"Publish script timed out after {timeout:g} s"]
+    messages = text_lines(err)
+    if proc.returncode != 0:
+        return "error", None, messages + [
+            f"Publish script failed with exit status {proc.returncode}"]
+    reply = last_json(out.decode(errors="replace"))
+    if not isinstance(reply, dict):
+        return "error", None, messages + [
+            "Publish script printed no server reply"]
+    return reply_status(reply), reply, messages
+
+
+def write_live_tar(path, meta, bublik, manifest, frag_dir, attach_dir,
+                   frag_names, attach_names):
+    """Write a live tar (GNU format) with the metas, bublik.json, the
+    manifest and the given fragments and attachments."""
+    mtime = int(time.time())
+
+    def info(name, size=0, dir_entry=False):
+        ti = tarfile.TarInfo(name)
+        ti.type = tarfile.DIRTYPE if dir_entry else tarfile.REGTYPE
+        ti.mode = 0o755 if dir_entry else 0o644
+        ti.mtime = mtime
+        ti.size = size
+        return ti
+
+    def add_file(tar, name, src):
+        with open(src, "rb") as f:
+            tar.addfile(info(name, os.fstat(f.fileno()).st_size), f)
+
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        add_file(tar, "meta_data.json", meta)
+        add_file(tar, "bublik.json", bublik)
+        data = json.dumps(manifest, sort_keys=True).encode()
+        tar.addfile(info("live_manifest.json", len(data)), io.BytesIO(data))
+
+        if frag_names:
+            tar.addfile(info("live", dir_entry=True))
+        for name in frag_names:
+            add_file(tar, f"live/{name}", os.path.join(frag_dir, name))
+
+        if attach_names:
+            tar.addfile(info("attachments", dir_entry=True))
+        nodes = set()
+        for name in attach_names:
+            node = name.split("/")[0]
+            if node not in nodes:
+                nodes.add(node)
+                tar.addfile(info(f"attachments/{node}", dir_entry=True))
+            add_file(tar, f"attachments/{name}",
+                     os.path.join(attach_dir, name))
+
+
+class CycleError(Exception):
+    """A step of a cycle failed."""
+
+
+class Watcher:
+    """Live publishing of one raw log.
+
+    The state (sequence number, the manifest the server acknowledged and
+    what is needed to keep reports quiet) is kept in the work directory,
+    so that --once runs continue each other. The work directory also
+    holds a copy of the raw log up to the last published message
+    boundary; each cycle appends only what was written since.
+    """
+
+    def __init__(self, raw_log, meta, script, attach_dir, work_dir):
+        self.raw_log = raw_log
+        self.meta = meta
+        self.script = script
+        self.attach_dir = attach_dir
+        self.work_dir = work_dir
+        self.stats = {}
+
+        tmp_dir = self.path(TMP_DIR_NAME)
+        os.makedirs(tmp_dir, exist_ok=True)
+        # Temporary files of the tools stay in the work directory, so
+        # that nothing is left behind if a tool is killed.
+        self.tool_env = dict(os.environ, TMPDIR=tmp_dir, TE_TMP=tmp_dir)
+
+        state = self.load_state()
+
+        def get(name, kind, default):
+            value = state.get(name)
+            return value if isinstance(value, kind) else default
+
+        self.seq = get("seq", int, 0)
+        acked = get("acked", dict, None)
+        if acked is not None and not (
+                isinstance(acked.get("files"), dict)
+                and isinstance(acked.get("attachments"), dict)):
+            acked = None
+        self.acked = acked
+        # Raw log size when the acknowledged manifest was built
+        self.acked_raw_size = get("raw_size", int, None)
+        # Whether the acknowledged upload was the one sent once more
+        # after the raw log stopped growing
+        self.idle_resent = get("idle_resent", bool, False)
+        # Failed cycles in a row
+        self.failures = get("failures", int, 0)
+        # Cycles in a row that ended in error, for the pause after them
+        self.errors = get("errors", int, 0)
+        self.published_path = get("published_path", str, None)
+        # A work directory that is not writable fails here, at start
+        self.save_state()
+
+    def path(self, name):
+        """Return the path of a file in the work directory."""
+        return os.path.join(self.work_dir, name)
+
+    def load_state(self):
+        """Read the state saved by an earlier run."""
+        try:
+            with open(self.path(STATE_NAME)) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def save_state(self):
+        """Save the state for the next --once run."""
+        state = {"seq": self.seq, "acked": self.acked,
+                 "raw_size": self.acked_raw_size,
+                 "idle_resent": self.idle_resent,
+                 "failures": self.failures,
+                 "errors": self.errors,
+                 "published_path": self.published_path}
+        tmp = self.path(STATE_NAME + ".tmp")
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, self.path(STATE_NAME))
+
+    def run_cycle(self):
+        """Run one cycle, report its result and timing, never raise."""
+        self.stats = {"raw": 0, "rebuild": 0.0, "tar": 0, "files": 0,
+                      "upload": 0.0}
+        try:
+            status, messages = self.cycle()
+        except Exception as e:
+            self.acked = None
+            status, messages = "error", [f"Live publishing cycle failed: {e}"]
+        if status in ("ok", "resend"):
+            self.errors = 0
+        elif status != "skipped":
+            self.errors += 1
+        self.report(status, messages)
+        try:
+            self.save_state()
+        except OSError as e:
+            warn_once(f"Cannot save state: {e}")
+        st = self.stats
+        log(f"cycle seq={self.seq} raw={st['raw']} "
+            f"rebuild={st['rebuild']:.2f} tar={st['tar']} "
+            f"files={st['files']} upload={st['upload']:.2f} "
+            f"status={status}")
+
+    def report(self, status, messages):
+        """Print what a cycle has to say. A failure is reported in full
+        when it starts, then in one line every FAILURE_REPORT_EVERY
+        failed cycles, and the recovery in one line."""
+        if status == "skipped":
+            return
+        if status == "ok":
+            if self.failures:
+                log(f"Live publishing works again after {self.failures} "
+                    f"failed cycle{'s' if self.failures > 1 else ''}")
+                self.failures = 0
+            for msg in messages:
+                log(msg)
+            return
+        self.failures += 1
+        if self.failures == 1:
+            for msg in messages:
+                log(msg)
+        elif self.failures % FAILURE_REPORT_EVERY == 0:
+            log(f"Live publishing still fails, {self.failures} cycles "
+                f"in a row: {messages[-1] if messages else status}")
+
+    def cycle(self):
+        """Publish what changed in the raw log since the last upload.
+
+        Return the status (ok, skipped or what failed) and the lines to
+        report.
+        """
+        try:
+            raw_size = os.stat(self.raw_log).st_size
+        except FileNotFoundError:
+            warn_once(f"Raw log '{self.raw_log}' not found, "
+                      "nothing to publish")
+            return "skipped", []
+        self.stats["raw"] = raw_size
+        if raw_size == 0:
+            return "skipped", []
+        idle = self.acked is not None and raw_size == self.acked_raw_size
+        if idle and self.idle_resent:
+            return "skipped", []
+
+        start = time.monotonic()
+        self.sync_raw_copy(raw_size)
+        end = self.index()
+        if end is None:
+            self.stats["rebuild"] = time.monotonic() - start
+            return "skipped", []
+        os.truncate(self.path(RAW_COPY_NAME), end)
+        self.split()
+        bublik = self.make_bublik_json()
+        self.seq += 1
+        manifest = build_manifest(self.path(FRAG_DIR_NAME), self.attach_dir,
+                                  done_node_ids(bublik), self.seq)
+        frag_names, attach_names = delta_names(manifest, self.acked)
+        self.stats["rebuild"] = time.monotonic() - start
+
+        tar_path = self.path(TAR_NAME)
+        try:
+            write_live_tar(tar_path, self.meta, self.path(BUBLIK_NAME),
+                           manifest, self.path(FRAG_DIR_NAME),
+                           self.attach_dir, frag_names, attach_names)
+            self.stats["tar"] = os.path.getsize(tar_path)
+            self.stats["files"] = len(frag_names) + len(attach_names)
+            start = time.monotonic()
+            status, reply, messages = run_script(self.script, tar_path,
+                                                 SCRIPT_TIMEOUT)
+            self.stats["upload"] = time.monotonic() - start
+        finally:
+            if os.path.exists(tar_path):
+                os.unlink(tar_path)
+
+        if status == "ok":
+            self.acked = manifest
+            self.acked_raw_size = raw_size
+            self.idle_resent = idle
+            path = reply.get("path")
+            if path is not None and path != self.published_path:
+                self.published_path = path
+                messages.append(f"Published live logs to '{path}'")
+            return status, messages
+        if (status == "error" and reply is not None
+                and reply.get("retry") is True):
+            # The server changed nothing: the next delta is made against
+            # the same acknowledged manifest
+            messages.append("Server is busy: "
+                            f"{reply.get('message', status)}")
+            return status, messages
+        self.acked = None
+        if status == "resend":
+            messages.append("Server asked for a full upload")
+        elif reply is not None:
+            messages.append("Server refused the upload: "
+                            f"{reply.get('message', status)}")
+        return status, messages
+
+    def sync_raw_copy(self, raw_size):
+        """Make the raw log copy hold the first raw_size bytes of the raw
+        log. The raw log only grows, so just the new part is copied; if
+        the copy does not match (another raw log), it is made anew."""
+        with open(self.raw_log, "rb") as src:
+            fd = os.open(self.path(RAW_COPY_NAME), os.O_RDWR | os.O_CREAT,
+                         0o644)
+            with open(fd, "r+b") as dst:
+                have = dst.seek(0, os.SEEK_END)
+                tail = min(have, 4096)
+                if have > raw_size:
+                    have = 0
+                elif tail > 0:
+                    src.seek(have - tail)
+                    dst.seek(have - tail)
+                    if src.read(tail) != dst.read(tail):
+                        have = 0
+                dst.truncate(have)
+                dst.seek(have)
+                src.seek(have)
+                left = raw_size - have
+                while left > 0:
+                    chunk = src.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise CycleError("raw log shrank while being copied")
+                    dst.write(chunk)
+                    left -= len(chunk)
+
+    def run_tool(self, args, stdout=None, env=None):
+        """Run an rgt tool (or sort) in the work directory."""
+        proc = spawn(args, cwd=self.work_dir,
+                     env=dict(self.tool_env, **(env or {})),
+                     stdout=stdout or subprocess.PIPE,
+                     stderr=subprocess.PIPE if stdout else subprocess.STDOUT)
+        out, err = communicate(proc)
+        if proc.returncode != 0:
+            text = (err if stdout else out) or b""
+            lines = text.decode(errors="replace").strip().splitlines()
+            raise CycleError(f"{args[0]} failed with exit status "
+                             f"{proc.returncode}"
+                             + (f": {lines[-1]}" if lines else ""))
+
+    def index(self):
+        """Index the raw log copy, cut the index down to the complete
+        messages, return complete_prefix()."""
+        index = self.path(INDEX_NAME)
+        self.run_tool(["rgt-conv", "--mode=index", self.path(RAW_COPY_NAME),
+                       index])
+        return complete_prefix(index)
+
+    def split(self):
+        """Split the raw log copy into a fresh fragment directory, the
+        same way rgt-log-bundle-create does, without sniffer logs."""
+        sorted_index = self.path(SORTED_INDEX_NAME)
+        with open(sorted_index, "wb") as f:
+            self.run_tool(["sort", "-n", self.path(INDEX_NAME)], stdout=f,
+                          env={"LC_NUMERIC": "POSIX"})
+        frag_dir = self.path(FRAG_DIR_NAME)
+        shutil.rmtree(frag_dir, ignore_errors=True)
+        os.mkdir(frag_dir)
+        self.run_tool(["rgt-log-split",
+                       f"--raw-log={self.path(RAW_COPY_NAME)}",
+                       f"--log-index={sorted_index}",
+                       f"--output-dir={frag_dir}/"])
+
+    def make_bublik_json(self):
+        """Generate bublik.json from the raw log copy, return it."""
+        mi_log = self.path(MI_NAME)
+        if os.path.exists(mi_log):
+            os.unlink(mi_log)
+        self.run_tool(["rgt-proc-raw-log", "--no-sniff-log", "--mi-ts",
+                       f"--raw-log={self.path(RAW_COPY_NAME)}",
+                       f"--mi={mi_log}"])
+        # rgt-proc-raw-log does not report failures in its exit status
+        if not os.path.exists(mi_log):
+            raise CycleError("rgt-proc-raw-log made no MI log")
+        self.run_tool(["rgt-bublik-json", "-m", mi_log,
+                       "-o", self.path(BUBLIK_NAME)])
+        with open(self.path(BUBLIK_NAME)) as f:
+            return json.load(f)
+
+
+def make_work_dir(work_dir):
+    """Create the work directory, return its absolute path."""
+    if work_dir is None:
+        parent = os.environ.get("TE_TMP")
+        if not parent or not os.path.isdir(parent):
+            parent = "/tmp"
+        return tempfile.mkdtemp(prefix=f"{PROG}.", dir=parent)
+    os.makedirs(work_dir, exist_ok=True)
+    return os.path.abspath(work_dir)
+
+
+def remove_work_dir(work_dir):
+    """Remove what the watcher keeps in the work directory, then the
+    directory itself if nothing else is there."""
+    for name in WORK_NAMES:
+        path = os.path.join(work_dir, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    try:
+        os.rmdir(work_dir)
+    except OSError:
+        pass
+
+
+def positive_seconds(text):
+    """Parse a positive number of seconds."""
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError(f"not a positive number: {text}")
+    return value
+
+
+def parse_args(argv):
+    """Parse command line arguments."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Publish the logs of a running TE test run in Bublik.")
+    parser.add_argument("--raw-log", required=True, metavar="PATH",
+                        help="raw log being written")
+    parser.add_argument("--meta", required=True, metavar="PATH",
+                        help="metas file, put into each tar as "
+                             "meta_data.json")
+    parser.add_argument("--script", required=True, metavar="PATH",
+                        help="publish script, called as SCRIPT TAR")
+    parser.add_argument("--interval", type=positive_seconds,
+                        default=DEFAULT_INTERVAL, metavar="SEC",
+                        help="pause between cycles, stretched to five "
+                             "times a cycle when cycles are slow and "
+                             "doubled after each cycle that ends in "
+                             "error, up to "
+                             f"{BACKOFF_MAX:g} s (default: %(default)g)")
+    parser.add_argument("--attachments", metavar="DIR",
+                        help="test attachments directory (default: "
+                             "'attachments' next to the raw log)")
+    parser.add_argument("--work-dir", metavar="DIR",
+                        help="directory for the state and temporary "
+                             "files (default: a new one under $TE_TMP or "
+                             "/tmp); removed when the loop ends")
+    parser.add_argument("--once", action="store_true",
+                        help="run one cycle and exit; with --work-dir the "
+                             "state is kept there for the next run")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    """Run the watcher. Return 0: problems are only reported."""
+    try:
+        args = parse_args(argv)
+    except SystemExit:
+        # argparse has printed the usage error or the help
+        return 0
+    attach_dir = args.attachments
+    if attach_dir is None:
+        attach_dir = os.path.join(os.path.dirname(args.raw_log),
+                                  "attachments")
+
+    # Compared with the current parent to see whether this one has ended
+    parent = os.getppid()
+    signal.signal(signal.SIGTERM, on_signal)
+    # Keep SIGINT ignored if it is (a run started in the background)
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, on_signal)
+    try:
+        os.nice(NICENESS)
+    except OSError:
+        pass
+
+    # The next --once run continues from the state only when it can
+    # find the work directory.
+    keep_work_dir = args.once and args.work_dir is not None
+    try:
+        work_dir = make_work_dir(args.work_dir)
+    except OSError as e:
+        log(f"Cannot create work directory: {e}")
+        return 0
+    try:
+        try:
+            watcher = Watcher(args.raw_log, args.meta, args.script,
+                              attach_dir, work_dir)
+        except OSError as e:
+            log(f"Cannot use work directory '{work_dir}': {e}")
+            return 0
+        if args.once:
+            watcher.run_cycle()
+        else:
+            # The first upload after a start is a full one
+            watcher.acked = None
+            while True:
+                check_parent(parent)
+                start = time.monotonic()
+                watcher.run_cycle()
+                pause(next_interval(args.interval, time.monotonic() - start,
+                                    watcher.errors), parent)
+    except Terminated:
+        pass
+    except Exception as e:
+        log(f"Live publishing stopped: {e}")
+    finally:
+        for proc in list(_children):
+            kill_group(proc)
+        if not keep_work_dir:
+            remove_work_dir(work_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
