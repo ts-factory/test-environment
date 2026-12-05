@@ -17,7 +17,12 @@ usage()
 {
 cat <<EOF
 Usage: rgt-log-bundle-get-item [<options>]
-  --bundle=PATH         Raw log bundle path
+  --bundle=PATH         Raw log bundle path, or a directory with the
+                        unpacked bundle fragments of a run that is
+                        still going. Such a directory is read under
+                        a shared lock on .live.lock next to it, and
+                        items that need the original raw log are not
+                        available from it
   --req-path=PATH       Path to the log to be obtained
   --shared-url=URL      URL of directory for shared files (images etc.)
   --docs-url=URL        URL of directory for test descriptions
@@ -76,16 +81,65 @@ cleanup()
     fi
 }
 
+# Print an error message, clean up and exit with the given status
+# (1 by default; the 404 handler of the log server shows the message
+# to the user on status 2)
 err_cleanup()
 {
     echo "$1" >&2
     cleanup
-    exit 1
+    exit "${2:-1}"
+}
+
+# Fail if the requested item needs the original raw log: it is not
+# recovered from the fragments of a run that is still going
+need_original_log()
+{
+    if ${live} ; then
+        err_cleanup "not available while the run is live" 2
+    fi
+}
+
+# Take a shared lock on the run directory of the fragments directory
+# given as the bundle and keep it until exit: the log server replaces
+# the fragments and removes generated files under an exclusive lock.
+# If the run was finalized meanwhile (the lock and the fragments are
+# gone), use the bundle that replaced them.
+lock_live_dir()
+{
+    local run_dir
+
+    run_dir="$(dirname "${bundle_path}")"
+    # Open read-only: no lock file must be created in a run directory
+    # that has been finalized
+    if { exec {live_lock_fd}<"${run_dir}/.live.lock" ; } 2>/dev/null ; then
+        if ! flock -s -w 120 "${live_lock_fd}" ; then
+            err_cleanup "Log directory is busy, try again later" 2
+        fi
+        if [[ -d "${bundle_path}" ]] ; then
+            live=true
+            frags_dir="${bundle_path}"
+            return
+        fi
+        exec {live_lock_fd}<&-
+    fi
+
+    if [[ ! -f "${run_dir}/raw_log_bundle.tpxz" ]] ; then
+        err_cleanup "Cannot lock log directory ${run_dir}"
+    fi
+    bundle_path="${run_dir}/raw_log_bundle.tpxz"
 }
 
 mkdir -p "${bundle_tmpdir}/fragments"
 if [[ $? -ne 0 ]] ; then
     err_cleanup "Failed to create fragments subdir in ${bundle_tmpdir}"
+fi
+
+# Where log fragments are read from
+frags_dir="${bundle_tmpdir}/fragments"
+live=false
+if [[ -d "${bundle_path}" ]] ; then
+    lock_live_dir
 fi
 
 tmp_caps_dir="${bundle_tmpdir}/caps"
@@ -99,6 +153,8 @@ fi
 export LD_LIBRARY_PATH="$(dirname "${bindir}")/lib:${LD_LIBRARY_PATH}"
 
 if [[ "${req_path}" =~ log.raw.bz2$ ]] ; then
+
+    need_original_log
 
     "${bindir}"/rgt-log-bundle-get-original --bundle="${bundle_path}" \
         --raw-log="${bundle_tmpdir}/log.raw"
@@ -114,6 +170,8 @@ if [[ "${req_path}" =~ log.raw.bz2$ ]] ; then
 
 elif [[ "${req_path}" =~ log[.]raw$ ]] ; then
 
+    need_original_log
+
     "${bindir}"/rgt-log-bundle-get-original --bundle="${bundle_path}" \
         --raw-log="${req_path}"
     if [[ $? -ne 0 ]] ; then
@@ -122,6 +180,8 @@ elif [[ "${req_path}" =~ log[.]raw$ ]] ; then
 
 elif [[ "${req_path}" =~ bublik[.]xml$ ||
         "${req_path}" =~ bublik[.]json$ ]] ; then
+
+    need_original_log
 
     raw_log="${bundle_tmpdir}/recovered_log.raw"
     mi_log="${bundle_tmpdir}/log.mi"
@@ -170,6 +230,8 @@ elif [[ "${req_path}" =~ bublik[.]xml$ ||
 elif [[ "${req_path}" =~ /caps[/]?$ ||
         "${req_path}" =~ ^caps[/]?$ ]] ; then
 
+    need_original_log
+
     "${bindir}"/rgt-log-bundle-get-original --bundle="${bundle_path}" \
         --caps="${req_path}"
     if [[ $? -ne 0 ]] ; then
@@ -177,12 +239,18 @@ elif [[ "${req_path}" =~ /caps[/]?$ ||
     fi
 
 elif [[ "${req_path}" =~ log_gist[.]raw$ ]] ; then
-    pixz -x log_gist.raw <"${bundle_path}" | tar -x -O >"${req_path}"
+    if ${live} ; then
+        cp -- "${frags_dir}/log_gist.raw" "${req_path}"
+    else
+        pixz -x log_gist.raw <"${bundle_path}" | tar -x -O >"${req_path}"
+    fi
     if [[ $? -ne 0 ]] ; then
         err_cleanup "Failed to extract log_gist.raw"
     fi
 
 elif [[ "${req_path}" =~ log[.]txt$ ]] ; then
+
+    need_original_log
 
     declare -a sniff_opts
     if [[ "${sniff_log}" == "true" ]] ; then
@@ -228,14 +296,15 @@ elif [[ "${req_path}" =~ /html[/]*$ ||
         "${req_path}" =~ ^json[/]*$ ||
         "${req_path}" =~ tree[.]json$ ]] ; then
 
-    pixz -x log_gist.raw <"${bundle_path}" | tar x -C \
-        "${bundle_tmpdir}/fragments/"
-    if [[ $? -ne 0 ]] ; then
-        err_cleanup "Failed to extract log_gist.raw"
+    if ! ${live} ; then
+        pixz -x log_gist.raw <"${bundle_path}" | tar x -C "${frags_dir}/"
+        if [[ $? -ne 0 ]] ; then
+            err_cleanup "Failed to extract log_gist.raw"
+        fi
     fi
 
     "${bindir}"/rgt-conv --incomplete-log \
-        "${bundle_tmpdir}/fragments/log_gist.raw" \
+        "${frags_dir}/log_gist.raw" \
         "${bundle_tmpdir}/log_gist.xml"
     if [[ $? -ne 0 ]] ; then
         err_cleanup "Failed to obtain log_gist.xml"
@@ -314,16 +383,22 @@ elif [[ "${req_path}" =~ node_[^/]*[.]html$ \
         merge_frag_num=$((cur_page - 1))
     fi
 
-    "${bindir}"/rgt-log-merge --bundle="${bundle_path}" \
-        --split-log="${bundle_tmpdir}/fragments/" \
-        --frags-count="${bundle_tmpdir}/fragments/frags_count" \
+    # Without a bundle rgt-log-merge reads the fragments in place
+    declare -a merge_opts
+    if ! ${live} ; then
+        merge_opts=("--bundle=${bundle_path}")
+    fi
+
+    "${bindir}"/rgt-log-merge "${merge_opts[@]}" \
+        --split-log="${frags_dir}/" \
+        --frags-count="${bundle_tmpdir}/frags_count" \
         --filter="${node}" --page="${merge_frag_num}" \
         --output="${bundle_tmpdir}/log_merge.raw" "${sniff_opts[@]}"
     if [[ $? -ne 0 ]] ; then
         err_cleanup "Failed to merge log fragments"
     fi
 
-    pages_count=$(cat "${bundle_tmpdir}/fragments/frags_count")
+    pages_count=$(cat "${bundle_tmpdir}/frags_count")
 
     if [[ -z "$pages_count" ]] ; then
         pages_count=0

@@ -36,10 +36,12 @@ Usage: rgt-log-get-item [<options>]
                                 may be autodetected if stored
                                 in the directory where requested
                                 item should be generated).
-  --bundle=<filepath>           Path to the raw log bundle (optional;
-                                may be autodetected if stored
-                                in the directory where requested
-                                item should be generated).
+  --bundle=<filepath>           Path to the raw log bundle or to
+                                the directory with its unpacked
+                                fragments (raw_log_bundle.live)
+                                (optional; may be autodetected if
+                                stored in the directory where
+                                requested item should be generated).
   --req-path=<filepath>         Path to the item which should
                                 be generated from raw log (required).
   --shared-url=<url>            URL of the directory with
@@ -167,6 +169,12 @@ detect_raw_log() {
 
     check_set_file "${log_dir}/raw_log_bundle.tpxz" "bundle_path" \
         && return 0
+
+    # Bundle fragments of a run that is still going, published live
+    if [[ -d "${log_dir}/raw_log_bundle.live" ]] ; then
+        bundle_path="${log_dir}/raw_log_bundle.live"
+        return 0
+    fi
 
     check_set_file "${log_dir}/log.raw" "raw_path" \
         && return 0
