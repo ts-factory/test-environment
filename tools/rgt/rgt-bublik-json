@@ -201,6 +201,8 @@ def main():
         obj = objs.pop()
         obj['end_ts'] = top['end_ts']
         obj['end_ts_utc'] = top['end_ts_utc']
+        # Bublik's schema requires 'err' on every node.
+        obj['err'] = ''
         obj['obtained'] = {
             'result': {
                 'status': 'INCOMPLETE'
