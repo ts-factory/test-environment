@@ -118,6 +118,54 @@ script that you provide.
 It is assumed that your script will then copy the tar archive to log
 storage server, extract it there in a proper place and request
 Bublik web application to import logs from the corresponding URL.
+The script must exit with non-zero status if the logs were not
+published, for example when the log server refused the archive or
+could not be reached; `scripts/publish_logs` then reports
+"Failed to publish logs" on the console. A failed publishing does not
+change the exit status of the run.
+
+Logs may also be published while the run goes on, with Dispatcher option
+`--live-publish=<script>`. Once Logger is up and the metadata of the run
+start are complete (RCF, Configurator and `--tester-script` scripts have
+been started, whether or not they succeeded), Dispatcher starts
+`scripts/te_live_publish`, which every `--live-publish-interval` seconds
+(30 by default; a value that is not a positive number is ignored with a
+warning) splits the raw log written so far into raw log bundle fragments,
+generates `bublik.json` from it and passes a tar archive with what
+changed since the last upload to the script. The archive carries
+the metadata of the run start (`RUN_STATUS` is `RUNNING`). The script is
+called as `<script> <tar>`; it prints the reply of the log server, a JSON
+object, as the last line of its output and exits with zero status when it
+got a reply, whatever the reply is; it is stopped if it runs for longer
+than 360 seconds. After a reply other than `"ok"` the next archive
+carries everything, except after an error reply with `"retry": true`
+(the server is busy and has changed nothing). After a cycle that ends
+in error the pause doubles, up to 10 minutes, until a cycle succeeds.
+Dispatcher stops live publishing before the final publishing
+(`--publish`), which supersedes it. The run stays `RUNNING` in Bublik
+until the final publishing, so Dispatcher warns when `--live-publish`
+is given without `--publish`.
+
+Live publishing never changes the result or the exit status of the run: a
+problem is reported on the console and the run goes on. The line printed
+after each cycle and the one saying where the logs are published go only
+to `live_publish.log`, which is left next to the raw log. If Dispatcher
+is killed, the watcher notices that its parent is gone and stops too.
+
+Live publishing needs:
+
+- metadata enabled;
+- python3 and the rgt tools (`rgt-conv`, `rgt-log-split`,
+  `rgt-proc-raw-log`, `rgt-bublik-json`) on `PATH` with their libraries
+  on `LD_LIBRARY_PATH`, which Dispatcher sets for the run (set them
+  yourself to run `scripts/te_live_publish` on its own);
+- disk space next to the raw log: the work directory
+  `tmp_live_publish` there holds a copy of the raw log written so far
+  and the fragments made of it, about 2.4 times the size of the raw log
+  at the end of the run; it is removed when live publishing stops;
+- `ps`, `pgrep` and `pkill` (procps) to stop the watcher and what it
+  runs; without them Dispatcher still stops the watcher, but cannot
+  tell its process from another one that got the same process ID.
 
 
 .. _doxid-group__te__engine__dispatcher_1te_engine_dispatcher_options:
@@ -216,7 +264,8 @@ ask for: ``--log-txt=<filename>`` (text, on by default), ``--log-html=<dirname>`
 :ref:`Report Generator Tool <doxid-group__rgt>` in live mode so you can watch
 the run as it happens.
 
-``--publish=<script>`` hands the log bundle to a site-specific script; see
+``--publish=<script>`` hands the log bundle to a site-specific script, and
+``--live-publish=<script>`` publishes the logs while the run goes on; see
 :ref:`Publishing logs to Bublik web application <doxid-group__te__engine__dispatcher_1logs_publishing>`.
 
 
