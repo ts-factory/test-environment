@@ -119,6 +119,53 @@ It is assumed that your script will then copy the tar archive to log
 storage server, extract it there in a proper place and request
 Bublik web application to import logs from the corresponding URL.
 
+Logs may also be published while the run goes on, with Dispatcher option
+`--live-publish=<program>`. Once Logger is up and the metadata of the run
+start are complete (RCF, Configurator and `--tester-script` scripts have
+been started, whether or not they succeeded), Dispatcher exports the
+metadata as they are then (`RUN_STATUS` is `RUNNING`, there is no
+`FINISH_TIMESTAMP`) and starts the program once, in the background::
+
+    <program> --log=<raw log> --meta=<meta_data.json> --pid=<Dispatcher PID>
+              [--interval=<seconds>]
+
+The program follows the raw log and sends what was added to it to Bublik
+until it is stopped; `--interval` is passed only when
+`--live-publish-interval` is given. It is expected to be a site specific
+wrapper around `scripts/te_live_publish`, which adds the URL of Bublik,
+the access token and the project, for example::
+
+    #!/bin/sh
+    exec "${TE_BASE}/scripts/te_live_publish" \
+        --url=https://bublik.example.com --project=my-project \
+        --token-file="${HOME}/.bublik-token" "$@"
+
+The token is a personal access token of a Bublik admin. Live logs must be
+on in Bublik; the wrapper called with `--check` tells if they are, and
+`scripts/te_live_publish --help` describes all the options.
+
+TE does not process the log for this: no rgt tool runs, and nothing is
+kept next to the raw log except the exported metadata, which are removed
+when live publishing stops.
+
+Dispatcher stops the program with SIGTERM before the final publishing
+(`--publish`), waits for it up to 60 seconds to send what is left of the
+raw log, and kills it after that. The final publishing supersedes live
+publishing: Bublik imports the published logs into the same run, which is
+named by the same metadata. The run stays `RUNNING` in Bublik until then,
+so Dispatcher warns when `--live-publish` is given without `--publish`.
+If Dispatcher exits before it gets to the final publishing, it calls
+`<program> --abort --meta=<meta_data.json>` so that the run does not stay
+`RUNNING`. If Dispatcher is killed, the program sees by `--pid` that it is
+gone and stops too.
+
+Live publishing never changes the result or the exit status of the run:
+the output of the program goes to `live_publish.log`, which is left next
+to the raw log, and the run goes on whatever the program does. Metadata
+must be enabled. `ps` and `pkill` (procps) are used to stop the program
+and what it runs; without `ps` Dispatcher still stops the program, but
+cannot tell its process from another one that got the same process ID.
+
 
 .. _doxid-group__te__engine__dispatcher_1te_engine_dispatcher_options:
 
@@ -216,7 +263,8 @@ ask for: ``--log-txt=<filename>`` (text, on by default), ``--log-html=<dirname>`
 :ref:`Report Generator Tool <doxid-group__rgt>` in live mode so you can watch
 the run as it happens.
 
-``--publish=<script>`` hands the log bundle to a site-specific script; see
+``--publish=<script>`` hands the log bundle to a site-specific script, and
+``--live-publish=<program>`` publishes the raw log while the run goes on; see
 :ref:`Publishing logs to Bublik web application <doxid-group__te__engine__dispatcher_1logs_publishing>`.
 
 
