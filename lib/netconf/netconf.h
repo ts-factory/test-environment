@@ -275,6 +275,26 @@ typedef struct netconf_vxlan {
     char               *dev;        /**< Device name */
 } netconf_vxlan;
 
+/** IP-in-IP tunnel with IPv4 or IPv6 for both inner and outer packets. */
+typedef struct netconf_ipip {
+    /** Interface name. */
+    char *ifname;
+    /** Local outer IPv4 address. */
+    struct in_addr local;
+    /** Remote outer IPv4 address. */
+    struct in_addr remote;
+    /** Device name. */
+    char *dev;
+    /** Use IPv6 instead of IPv4 for the inner packets. */
+    bool inner_ipv6;
+    /** Use local6 and remote6 instead of local and remote. */
+    bool outer_ipv6;
+    /** Local outer IPv6 address. */
+    struct in6_addr local6;
+    /** Remote outer IPv6 address. */
+    struct in6_addr remote6;
+} netconf_ipip;
+
 /** Bridge network interface */
 typedef struct netconf_bridge {
     char   *ifname;     /**< Interface name */
@@ -456,6 +476,7 @@ typedef enum netconf_node_type {
                                              from devlink */
     NETCONF_NODE_DEVLINK_ESWITCH,       /**< Eswitch information obtained
                                              from devlink */
+    NETCONF_NODE_IPIP,                  /**< IP-in-IP tunnel interface */
 } netconf_node_type;
 
 typedef te_conf_ip_rule netconf_rule;
@@ -475,6 +496,7 @@ typedef struct netconf_node {
         netconf_veth             veth;
         netconf_geneve           geneve;
         netconf_vxlan            vxlan;
+        netconf_ipip             ipip;
         netconf_bridge           bridge;
         netconf_bridge_port      bridge_port;
 
@@ -1115,6 +1137,66 @@ extern te_errno netconf_vxlan_list(netconf_handle nh,
                                    netconf_udp_tunnel_list_filter_func
                                        filter_cb,
                                    void *filter_opaque, te_vec *names);
+
+/**
+ * Decide whether an IP-in-IP interface should be included in a list.
+ *
+ * @param ifname    Interface name.
+ * @param data      Opaque data.
+ *
+ * @return @c true to include the interface.
+ */
+typedef bool (*netconf_ipip_list_filter_func)(const char *ifname, void *data);
+
+/**
+ * Add an IP-in-IP tunnel interface without setting it administratively UP.
+ *
+ * @param nh        Netconf session handle.
+ * @param ipip      Tunnel parameters.
+ *
+ * @return Status code.
+ *
+ * @note For IPv4 outer endpoints, the outer TTL is inherited from the
+ *       inner packet and outer path MTU discovery is enabled. For IPv6
+ *       outer endpoints, the hop limit matches the iproute2 default for
+ *       ip6tnl (@c 64), and the tunnel encapsulation limit option is
+ *       disabled (equivalent to @c "encaplimit none").
+ *
+ * @note If @c dev is @c NULL or empty, the underlying interface is
+ *       selected by routing.
+ */
+extern te_errno netconf_ipip_add(netconf_handle nh, const netconf_ipip *ipip);
+
+/**
+ * Delete an IP-in-IP interface by name.
+ *
+ * @param nh        Netconf session handle.
+ * @param ifname    Interface name.
+ *
+ * @return Status code.
+ *
+ * @note Be sure that the named interface is an IP-in-IP interface.
+ */
+extern te_errno netconf_ipip_del(netconf_handle nh, const char *ifname);
+
+/**
+ * Get the list of fixed-payload IP-in-IP interfaces.
+ *
+ * Kernel fallback interfaces are included if they report a supported fixed
+ * payload protocol.
+ *
+ * @param nh            Netconf session handle.
+ * @param filter_cb     Filtering callback or @c NULL.
+ * @param filter_opaque Opaque data for the filtering callback.
+ * @param list          Allocated space-separated interface names.
+ *                      Can be @c NULL if the list is empty.
+ *                      Must be freed with free().
+ *
+ * @return Status code.
+ */
+extern te_errno netconf_ipip_list(netconf_handle nh,
+                                  netconf_ipip_list_filter_func filter_cb,
+                                  void *filter_opaque, char **list);
 
 /**
  * Add new bridge interface.

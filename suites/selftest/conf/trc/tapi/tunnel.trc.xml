@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved. -->
+
+<test name="tunnel" type="package">
+    <objective>Check tunnel configuration TAPI</objective>
+    <iter result="PASSED">
+
+        <test name="tunnel_prologue" type="script">
+            <objective/>
+            <iter result="PASSED"/>
+        </test>
+
+        <test name="ipip" type="script">
+            <objective>Check IP-in-IP tunnel operation</objective>
+            <iter result="PASSED">
+                <arg name="env"/>
+                <arg name="inner_ipv6"/>
+            </iter>
+        </test>
+
+    </iter>
+</test>

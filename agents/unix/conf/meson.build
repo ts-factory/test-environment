@@ -25,6 +25,7 @@ sources += files(
     'base/conf_flow_ctrl.c',
     'base/conf_interface.c',
     'base/conf_iommu.c',
+    'base/conf_ipip.c',
     'base/conf_ipvlan.c',
     'base/conf_key.c',
     'base/conf_l4_port.c',
