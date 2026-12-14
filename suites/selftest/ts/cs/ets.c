@@ -53,9 +53,6 @@
 /** Bandwidth of TC 1 if the equal split is the original configuration. */
 #define ETS_TEST_TC1_BW_ALT 40
 
-/** Bandwidth of the only Traffic Class, percent. */
-#define ETS_TEST_TC_BW_ALL 100
-
 /**
  * Make an ETS configuration which differs from the original one.
  *
@@ -98,7 +95,7 @@ ets_target_make(const tapi_dcb_ets_state *origin, tapi_dcb_ets_config *target)
     else if (origin->config.tc_tsa[0] != TAPI_DCB_TSA_ETS)
     {
         target->tc_tsa[0] = TAPI_DCB_TSA_ETS;
-        target->tc_bw[0] = ETS_TEST_TC_BW_ALL;
+        target->tc_bw[0] = TAPI_DCB_ETS_BW_TOTAL;
     }
 }
 

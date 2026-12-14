@@ -175,9 +175,7 @@ tapi_bpf_stim_init(rcf_rpc_server *pco, const char *ifname,
                                       "/agent:%s/interface:%s/index:", hdl->ta,
                                       hdl->ifname));
 
-    CHECK_RC(tapi_cfg_qdisc_set_kind(hdl->ta, hdl->ifname,
-                                     TAPI_CFG_QDISC_KIND_CLSACT));
-    CHECK_RC(tapi_cfg_qdisc_enable(hdl->ta, hdl->ifname));
+    CHECK_RC(tapi_cfg_qdisc_clsact_add(hdl->ta, hdl->ifname));
 
     switch (type)
     {
@@ -218,7 +216,7 @@ tapi_bpf_stim_del(tapi_bpf_stim_hdl *handle)
         free(item);
     }
 
-    tapi_cfg_qdisc_disable(handle->ta, handle->ifname);
+    tapi_cfg_qdisc_clsact_del(handle->ta, handle->ifname);
 
     free(handle);
 }

@@ -164,8 +164,10 @@ if conf.contains('tc')
     sources += files(
         'tc/conf_tc.c',
         'tc/conf_qdisc.c',
+        'tc/conf_qdisc_mqprio.c',
         'tc/conf_qdisc_params.c',
-        'tc/conf_tc_internal.c',
+        'tc/conf_tc_nl.c',
+        'tc/conf_txq.c',
         'tc/conf_net_if_wrapper.c',
     )
     # In theory link_whole could be used, but it is indended for
@@ -181,8 +183,25 @@ if conf.contains('tc')
     # since 0.46.0 version only.
     dep_libnl = dependency('libnl-3.0', required: false)
     required_deps += 'libnl-3.0'
+    # Extended ACK appeared in Linux 4.12 headers: without it the kernel
+    # messages of refused requests are not logged.
+    if cc.has_header_symbol('linux/netlink.h', 'NETLINK_EXT_ACK')
+        c_args += [ '-DHAVE_NETLINK_EXT_ACK' ]
+    endif
     if dep_libnl.found()
         deps += dep_libnl
+        # mqprio support appeared in libnl 3.2.27; without it mqprio
+        # cannot be created (TE_EOPNOTSUPP).
+        h = 'netlink/route/qdisc/mqprio.h'
+        if cc.has_header(h, args: te_cflags, dependencies: dep_libnl)
+            c_args += [ '-DHAVE_' + h.to_upper().underscorify() ]
+        endif
+        # mqprio mode, shaper and rates appeared in Linux 4.15 headers:
+        # without them they read as not sent, and mode and shaper are
+        # refused.
+        if cc.has_header_symbol('linux/pkt_sched.h', 'TCA_MQPRIO_MAX_RATE64')
+            c_args += [ '-DHAVE_TCA_MQPRIO_MAX_RATE64' ]
+        endif
     else
         missed_deps += 'libnl-3.0'
     endif
