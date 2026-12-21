@@ -54,6 +54,14 @@ done
 
 TE_META_FINISHED=false
 
+# Live publishing program process and the directory of its files,
+# set while it runs
+LIVE_PUBLISH_PID=
+LIVE_PUBLISH_DIR=
+# Whether ps can tell the parent of a process (yes or no), set when it
+# is needed
+LIVE_PUBLISH_PS=
+
 TESTER_RC=0
 # Tester exit code when it was interrupted.
 # Should match the constant defined in engine/tester/tester.c
@@ -67,6 +75,9 @@ exit_handler() {
     if [[ "${TE_RUN_META}" = "yes" ]] ; then
         finish_metadata trap
     fi
+
+    # Still on here only if the run did not get to its final publishing
+    live_publish_stop abort
 
     for i in "${TE_FINISH_SCRIPTS[@]}" ; do
         script_opts=
@@ -115,6 +126,171 @@ finish_metadata() {
     te_meta_export
     te_meta_end
     TE_META_FINISHED=true
+}
+
+#####################################################
+# Start publishing logs while the run goes on: export
+# the metadata as they are now (RUN_STATUS is RUNNING,
+# there is no FINISH_TIMESTAMP) and run the live
+# publishing program in the background. It follows
+# the raw log until it is stopped.
+# Live publishing never affects the run: a problem is
+# reported in live_publish.log and the run goes on.
+# Globals:
+#   TE_PUBLISH_SCRIPT
+#   TE_LIVE_PUBLISH_SCRIPT
+#   TE_LIVE_PUBLISH_INTERVAL
+#   LIVE_PUBLISH_DIR
+#   LIVE_PUBLISH_PID
+#####################################################
+live_publish_start() {
+    local log_dir
+    local meta
+    local -a args
+
+    if [[ -z "${TE_LIVE_PUBLISH_SCRIPT}" ]] ; then
+        return
+    fi
+    if [[ "${TE_RUN_META}" != "yes" ]] ; then
+        echo "Metadata must be enabled when publishing logs" >&2
+        return
+    fi
+    if [[ -z "${TE_PUBLISH_SCRIPT}" ]] ; then
+        echo "Warning: --live-publish without --publish, the run will" \
+             "stay RUNNING in Bublik until its final logs are" \
+             "published" >&2
+    fi
+
+    log_dir="$(cd "$(dirname "${TE_LOG_RAW}")" && pwd)"
+    if [[ -z "${log_dir}" ]] ; then
+        echo "Live publishing is off: no directory of the raw log" >&2
+        return
+    fi
+    LIVE_PUBLISH_DIR="${log_dir}/tmp_live_publish"
+    meta="${LIVE_PUBLISH_DIR}/meta_data.json"
+
+    # A directory left by an interrupted run holds stale metadata
+    rm -rf "${LIVE_PUBLISH_DIR}"
+    mkdir -p "${LIVE_PUBLISH_DIR}"
+    # The program names the run by these metadata: the same TS_NAME,
+    # CFG, USER, START_TIMESTAMP and CAMPAIGN_DATE as the final ones,
+    # so that the final logs take over the same run
+    TE_META_FILE="${meta}" te_meta_export
+    if [[ ! -s "${meta}" ]] ; then
+        echo "Live publishing is off: failed to export metadata" >&2
+        live_publish_stop
+        return
+    fi
+
+    # The program also stops when it sees that Dispatcher is gone:
+    # a Dispatcher killed with SIGKILL cannot stop it
+    args=("--log=${TE_LOG_RAW}" "--meta=${meta}" "--pid=$$")
+    if [[ -n "${TE_LIVE_PUBLISH_INTERVAL}" ]] ; then
+        args+=("--interval=${TE_LIVE_PUBLISH_INTERVAL}")
+    fi
+
+    te_log_message Dispatcher Start \
+        "Start live publishing: ${TE_LIVE_PUBLISH_SCRIPT} ${args[*]}"
+    myecho "--->>> Start live publishing (${log_dir}/live_publish.log)"
+    # Its output goes only to the log file: the console line of Tester
+    # may be unfinished
+    "${TE_LIVE_PUBLISH_SCRIPT}" "${args[@]}" </dev/null \
+        >"${log_dir}/live_publish.log" 2>&1 &
+    LIVE_PUBLISH_PID=$!
+}
+
+#####################################################
+# Check that a process is alive and a child of this
+# shell, so that a process which got the pid of an
+# ended one is never signalled. Without a working ps
+# (procps) only whether a process with this pid is
+# there can be told.
+# Globals:
+#   LIVE_PUBLISH_PS (set on the first call: yes or no)
+# Arguments:
+#   Process ID.
+#####################################################
+live_publish_is_child() {
+    local ppid
+
+    [[ -n "$1" ]] || return 1
+    if [[ -z "${LIVE_PUBLISH_PS}" ]] ; then
+        LIVE_PUBLISH_PS=no
+        ps -o ppid= -p $$ >/dev/null 2>&1 && LIVE_PUBLISH_PS=yes
+    fi
+    if [[ "${LIVE_PUBLISH_PS}" != yes ]] ; then
+        kill -0 "$1" 2>/dev/null
+        return
+    fi
+    ppid="$(ps -o ppid= -p "$1" 2>/dev/null)"
+    [[ "${ppid// /}" == "$$" ]]
+}
+
+#####################################################
+# Stop publishing logs while the run goes on: send
+# SIGTERM to the program, which then publishes what is
+# left of the raw log, wait for it at most 60 seconds
+# and then kill it with what it started. Remove the
+# files of live publishing. Do nothing if it is not on.
+# Never wait for a program that may still be running:
+# that would block until this shell ends.
+# Arguments:
+#   "abort" when the final logs of the run will not be
+#   published: the program is then asked to tell that
+#   the run will not go on, so that it does not stay
+#   RUNNING.
+# Globals:
+#   TE_LIVE_PUBLISH_SCRIPT
+#   LIVE_PUBLISH_DIR
+#   LIVE_PUBLISH_PID
+#####################################################
+live_publish_stop() {
+    local pid="${LIVE_PUBLISH_PID}"
+    local result=done
+    local log
+    local end
+
+    if [[ -n "${pid}" ]] ; then
+        myecho -n "--->>> Stop live publishing... "
+        if live_publish_is_child "${pid}" ; then
+            kill -TERM "${pid}" 2>/dev/null
+            end=$((SECONDS + 60))
+            while ((SECONDS < end)) ; do
+                live_publish_is_child "${pid}" || break
+                sleep 0.1
+            done
+        fi
+        # Quiet: bash would report a killed program on the console
+        {
+            if live_publish_is_child "${pid}" ; then
+                pkill -KILL -P "${pid}"
+                kill -KILL "${pid}"
+                result=killed
+                end=$((SECONDS + 5))
+                while ((SECONDS < end)) ; do
+                    live_publish_is_child "${pid}" || break
+                    sleep 0.1
+                done
+            fi
+            if ! live_publish_is_child "${pid}" ; then
+                wait "${pid}"
+            fi
+        } 2>/dev/null
+        if [[ "$1" == "abort" ]] ; then
+            log="$(dirname "${LIVE_PUBLISH_DIR}")/live_publish.log"
+            timeout 60 "${TE_LIVE_PUBLISH_SCRIPT}" --abort \
+                "--meta=${LIVE_PUBLISH_DIR}/meta_data.json" </dev/null \
+                >>"${log}" 2>&1 || result="${result}, not aborted"
+        fi
+        myecho "${result}"
+        # Cleared only now: if a signal interrupts the wait, the exit
+        # handler stops the program again
+        LIVE_PUBLISH_PID=
+    fi
+    if [[ -n "${LIVE_PUBLISH_DIR}" ]] ; then
+        rm -rf "${LIVE_PUBLISH_DIR}"
+        LIVE_PUBLISH_DIR=
+    fi
 }
 
 # Generate initial testing metadata file as soon as possible.
@@ -271,6 +447,10 @@ RGT_LOG_JSON=
 RGT_LOG_JUNIT=
 # Path to logs publishing script
 TE_PUBLISH_SCRIPT=
+# Path to the program publishing logs while the run goes on
+TE_LIVE_PUBLISH_SCRIPT=
+# Pause between live publishing uploads, seconds
+TE_LIVE_PUBLISH_INTERVAL=
 # File passed with --logger-meta-file option
 LOGGER_META_FILE=
 
@@ -514,6 +694,11 @@ Generic options:
   --meta=<name>[:<value>]       Set metadata variable.
   --publish=<script>            Use a given script to publish testing logs
                                 (metadata must be enabled to do this).
+  --live-publish=<program>      Use a given program to publish the raw log
+                                while the run goes on (metadata must be
+                                enabled to do this).
+  --live-publish-interval=<sec> Pause between live publishing uploads
+                                (the program's own by default).
 
  --sniff-not-feed-conf          Do not feed the sniffer configuration file
                                 to Configurator.
@@ -772,6 +957,23 @@ process_opts()
 
             --publish=*)
                   TE_PUBLISH_SCRIPT="${1#--publish=}"
+                  ;;
+
+            --live-publish=*)
+                  TE_LIVE_PUBLISH_SCRIPT="${1#--live-publish=}"
+                  ;;
+
+            --live-publish-interval=*)
+                  TE_LIVE_PUBLISH_INTERVAL="${1#--live-publish-interval=}"
+                  # A positive number of seconds, such as 5 or 0.5
+                  interval_re='^([0-9]+[.]?[0-9]*|[.][0-9]+)$'
+                  if [[ ! "${TE_LIVE_PUBLISH_INTERVAL}" =~ ${interval_re} \
+                        || ! "${TE_LIVE_PUBLISH_INTERVAL}" =~ [1-9] ]] ; then
+                      echo "Invalid live publishing interval" \
+                           "'${TE_LIVE_PUBLISH_INTERVAL}', the default" \
+                           "is used" >&2
+                      TE_LIVE_PUBLISH_INTERVAL=
+                  fi
                   ;;
 
             --sniff-log-conv-disable) TE_SNIFF_LOG_CONV_DISABLE=true ;;
@@ -1448,6 +1650,13 @@ for i in "${TE_TESTER_SCRIPTS[@]}" ; do
     run_script $i
 done
 
+# Start when Logger writes the raw log and all metadata of the run
+# start are set (options from the scripts above included), also if
+# RCF or Configurator failed to start
+if test -n "${LOGGER_OK}" ; then
+    live_publish_start
+fi
+
 if test ${START_OK} -eq 0 -a -n "${TESTER}" ; then
     te_log_message Dispatcher Start \
         "Start Tester:${TESTER_OPTS} ${CONF_TESTER}"
@@ -1585,6 +1794,9 @@ if test ${START_OK} -ne 1 ; then
         te_trc.sh ${TRC_OPTS} "${TE_LOG_RAW}"
     fi
 fi
+
+# The final publishing below supersedes live publishing
+live_publish_stop
 
 # Note: this should be called before TE_TMP is removed.
 finish_metadata "${START_OK}"

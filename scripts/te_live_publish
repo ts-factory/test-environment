@@ -1,0 +1,661 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
+#
+# Publish the raw log of a test run to Bublik while the run goes on, so that
+# Bublik shows its results and logs before it ends. Dispatcher starts it, or
+# a wrapper around it, with --live-publish. Needs only bash, curl, gzip and
+# the standard tools.
+
+usage() {
+    cat <<'EOF'
+Usage: te_live_publish --url=<Bublik URL> --log=<raw log>
+                       --meta=<meta_data.json> [--token-file=<file>]
+                       [--project=<name>] [--interval=<sec>]
+                       [--upload=auto|bublik|s3] [--s3-min=<bytes>]
+                       [--pid=<PID>] [--end-wait=<sec>] [--stop-grace=<sec>]
+                       [--quiet]
+       te_live_publish --check --url=<Bublik URL> [--token-file=<file>]
+       te_live_publish --abort --url=<Bublik URL> --meta=<meta_data.json>
+                       [--token-file=<file>] [--project=<name>]
+
+Sends the raw log of a TE run (tmp_raw_log in the run's directory) to Bublik
+as it grows: once the run's meta_data.json exists, it starts the live run,
+then every interval sends the bytes added since, gzip-compressed, in chunks
+no larger than Bublik takes. When the process --pid names has exited, or on
+SIGTERM or SIGINT, it sends what is left and exits.
+
+It never fails the test run: it exits 0 whatever happens, and stops with a
+message when Bublik refuses the run for good (live logs off, the log over
+its size limit, no permission, the run already imported). A network error
+or a busy Bublik only delays the next upload, also when the run starts: it
+waits for Bublik as long as the run goes. The waits grow to a minute while
+Bublik stays away, and it says once that Bublik went away and once that it
+is back. A Bublik with no room for live logs (507) is waited for the same.
+
+When the run ends while Bublik is away, it keeps trying for --stop-grace
+seconds, then leaves the rest of the log to a process of its own, which
+tries for up to --end-wait seconds more, and exits: whoever stops it does
+not wait for Bublik. The final import of the run shows the run whole in
+any case.
+
+Each chunk goes one of two ways (--upload):
+
+  bublik  PUT to Bublik, which keeps it where its LIVE_LOGS_STORAGE says:
+          on its own disk, or in S3. Needs nothing but Bublik's URL.
+  s3      PUT straight to S3, at a URL Bublik signs for that one chunk,
+          then committed to Bublik: the bytes never pass through Bublik.
+          Bublik offers it when its LIVE_LOGS_STORAGE is s3 and its
+          LIVE_LOGS_S3_UPLOAD_ENDPOINT names an S3 URL this host reaches.
+          No S3 credentials are needed here.
+  auto    s3 for chunks of --s3-min bytes or more if Bublik offers it,
+          else bublik (the default). A chunk straight to S3 takes two
+          requests to Bublik instead of one, which is worth it only for
+          one of some size. If S3
+          refuses a chunk for good (a URL signed for a host it does not
+          know, say), or the run takes its log only through Bublik (it was
+          started before Bublik's storage was switched to S3), the rest
+          goes through Bublik, with a warning.
+
+Bublik answers an upload as soon as it has the bytes and imports them
+after, so a run's results appear a little after its uploads. The final
+publish of the run's logs to the log server, and their import, is still
+needed, and turns the live run into an imported one.
+
+  --url=<URL>         Bublik's URL, e.g. https://ts-factory.example/bublik
+  --log=<file>        the run's raw log, as TE's Logger writes it
+  --meta=<file>       the run's meta_data.json; the run's identity in Bublik
+  --token-file=<file> a file holding a Bublik personal access token of an
+                      admin; the BUBLIK_TOKEN variable can hold it instead
+  --project=<name>    the Bublik project, when meta_data.json has no PROJECT
+  --interval=<sec>    seconds between uploads; Bublik's own by default
+  --upload=<way>      auto (default), bublik or s3: see above; the
+                      LIVE_PUBLISH_UPLOAD variable can say it instead
+  --s3-min=<bytes>    with auto, send chunks smaller than this, compressed,
+                      through Bublik; 1048576 by default, 0 for none. The
+                      LIVE_PUBLISH_S3_MIN variable can say it instead
+  --pid=<PID>         stop once this process (usually the test run's) exits
+  --end-wait=<sec>    after the run, how long to keep trying to send the rest
+                      of the log in the background; 1800 by default, 0 for
+                      not at all
+  --stop-grace=<sec>  after the run, how long to keep trying before that;
+                      40 by default, within the minute TE's Dispatcher waits
+  --quiet             report only failures
+  --check             exit 0 if Bublik takes live logs from this token, else 1;
+                      for a check before the test run starts
+  --abort             tell Bublik the run will not go on: its open results are
+                      closed and the run is marked interrupted
+
+Exit status: always 0, except --check.
+EOF
+}
+
+URL=
+LOG=
+META=
+TOKEN_FILE=
+PROJECT=
+INTERVAL=
+WATCH_PID=
+END_WAIT=1800
+STOP_GRACE=40
+QUIET=false
+MODE=publish
+UPLOAD="${LIVE_PUBLISH_UPLOAD:-auto}"
+S3_MIN="${LIVE_PUBLISH_S3_MIN:-1048576}"
+
+for arg in "$@"; do
+    case "${arg}" in
+        --url=*) URL="${arg#*=}" ;;
+        --log=*) LOG="${arg#*=}" ;;
+        --meta=*) META="${arg#*=}" ;;
+        --token-file=*) TOKEN_FILE="${arg#*=}" ;;
+        --project=*) PROJECT="${arg#*=}" ;;
+        --interval=*) INTERVAL="${arg#*=}" ;;
+        --pid=*) WATCH_PID="${arg#*=}" ;;
+        --end-wait=*) END_WAIT="${arg#*=}" ;;
+        --stop-grace=*) STOP_GRACE="${arg#*=}" ;;
+        --upload=*) UPLOAD="${arg#*=}" ;;
+        --s3-min=*) S3_MIN="${arg#*=}" ;;
+        --quiet) QUIET=true ;;
+        --check) MODE=check ;;
+        --abort) MODE=abort ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+            echo "te_live_publish: unknown option ${arg}" >&2
+            usage >&2
+            exit 0 ;;
+    esac
+done
+
+say() {
+    "${QUIET}" || echo "te_live_publish: $*" >&2
+}
+
+warn() {
+    echo "te_live_publish: $*" >&2
+}
+
+# The check is the one mode whose failure must be seen: it runs before the
+# test run and decides whether to go on.
+give_up() {
+    warn "$*"
+    [ "${MODE}" = check ] && exit 1
+    exit 0
+}
+
+[ -n "${URL}" ] || give_up "--url is required"
+for number in "${END_WAIT}" "${STOP_GRACE}"; do
+    case "${number}" in
+        ''|*[!0-9]*)
+            give_up "--end-wait and --stop-grace take a number of seconds" ;;
+    esac
+done
+case "${S3_MIN}" in
+    ''|*[!0-9]*) give_up "--s3-min takes a number of bytes" ;;
+esac
+case "${UPLOAD}" in
+    auto|bublik|s3) ;;
+    *) give_up "--upload takes auto, bublik or s3, not ${UPLOAD}" ;;
+esac
+URL="${URL%/}"
+API="${URL}/api/v2/importruns/live/"
+
+if [ -n "${TOKEN_FILE}" ]; then
+    TOKEN="$(head -n 1 "${TOKEN_FILE}" 2>/dev/null | tr -d '\r\n')"
+    [ -n "${TOKEN}" ] || give_up "no token in ${TOKEN_FILE}"
+else
+    TOKEN="${BUBLIK_TOKEN:-}"
+    [ -n "${TOKEN}" ] || \
+        give_up "no token: pass --token-file or set BUBLIK_TOKEN"
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/te_live_publish.XXXXXX")" || exit 0
+trap 'rm -rf "${WORK}"' EXIT
+
+# HTTP status of the request, its body in ${WORK}/answer. 000: no answer.
+# The token goes to curl on stdin, so it never shows in a process listing.
+call() {
+    local method="$1" url="$2"
+    shift 2
+    rm -f "${WORK}/answer" "${WORK}/curl-error"
+    printf 'header = "Authorization: Bearer %s"\n' "${TOKEN}" |
+        curl --silent --show-error --config - --request "${method}" \
+             --connect-timeout 10 --max-time 300 \
+             --output "${WORK}/answer" --write-out '%{http_code}' \
+             "$@" "${url}" 2>"${WORK}/curl-error"
+}
+
+# The value of a JSON field of the answer: a number or a plain string.
+field() {
+    sed -n "s/.*\"$1\": *\"\{0,1\}\([A-Za-z0-9_./:-]*\).*/\1/p" \
+        "${WORK}/answer" 2>/dev/null | head -n 1
+}
+
+# The value of a JSON string field of the answer, whatever its characters
+# but quotes: a URL.
+string_field() {
+    sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" \
+        "${WORK}/answer" 2>/dev/null | head -n 1
+}
+
+why() {
+    local message
+    message="$(string_field message)"
+    [ -n "${message}" ] || \
+        message="$(cat "${WORK}/curl-error" "${WORK}/answer" 2>/dev/null |
+                   head -c 200 | tr '\n' ' ')"
+    echo "${message}"
+}
+
+# Whether an HTTP status may be gone if asked again: no answer, a timeout,
+# too many requests, a busy or failing Bublik.
+transient() {
+    case "$1" in
+        000|408|429|5??) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# How many times a request that cannot wait for the next upload is tried.
+TRIES=5
+# The longest wait for Bublik between uploads, in seconds: for room in its
+# spool, or for it to answer.
+WAIT_MAX=60
+NO_ROOM_WAIT=0
+AWAY_WAIT=0
+# When Bublik stopped answering, in seconds since the epoch; empty while it
+# answers.
+AWAY_SINCE=
+
+# Wait before trying again for the $1th time.
+backoff() {
+    sleep $(( ${INTERVAL:-3} * $1 ))
+}
+
+# The next of waits that double from the interval up to WAIT_MAX.
+longer() {
+    local wait="$1"
+    if [ "${wait}" -gt 0 ]; then
+        wait=$(( wait * 2 ))
+    else
+        wait="${INTERVAL:-3}"
+    fi
+    [ "${wait}" -le "${WAIT_MAX}" ] || wait="${WAIT_MAX}"
+    echo "${wait}"
+}
+
+# A request failed in a way that may pass: no answer, or a busy or failing
+# Bublik ($1 the status, $2 what failed). Said once while Bublik stays away;
+# the waits grow meanwhile.
+away() {
+    if [ -z "${AWAY_SINCE}" ]; then
+        AWAY_SINCE="$(date +%s)"
+        warn "$2 (${1}): $(why); trying again until Bublik answers"
+    fi
+    AWAY_WAIT="$(longer "${AWAY_WAIT}")"
+}
+
+# A request went through: said if Bublik was away.
+back() {
+    [ -n "${AWAY_SINCE}" ] && \
+        warn "Bublik answers again, after $(( $(date +%s) - AWAY_SINCE ))s"
+    AWAY_SINCE=
+    AWAY_WAIT=0
+}
+
+capabilities() {
+    local code tries=1
+    while :; do
+        code="$(call GET "${API}")"
+        transient "${code}" || break
+        if [ "${MODE}" = publish ]; then
+            # A run may start while Bublik is away: wait for it as the run goes.
+            finished && give_up "the run ended before Bublik answered;" \
+                                "its final import shows it"
+            away "${code}" "cannot ask Bublik about live logs"
+            pause
+            continue
+        fi
+        [ "${tries}" -lt "${TRIES}" ] || break
+        warn "cannot ask Bublik about live logs (${code}): $(why); trying again"
+        backoff "${tries}"
+        tries=$(( tries + 1 ))
+    done
+    back
+    case "${code}" in
+        200) ;;
+        401|403)
+            give_up "Bublik refuses this token (${code}):" \
+                    "an admin's personal access token is needed" ;;
+        404) give_up "Bublik at ${URL} has no live logs (404)" ;;
+        *) give_up "cannot ask Bublik about live logs (${code}): $(why)" ;;
+    esac
+    [ "$(field enabled)" = true ] || \
+        give_up "live logs are off in Bublik at ${URL}"
+    # The ways Bublik takes chunks: "uploads": ["bublik", "s3"].
+    local s3_offered=false
+    grep -q '"uploads": *\[[^]]*"s3"' "${WORK}/answer" && s3_offered=true
+    case "${UPLOAD}" in
+        auto) "${s3_offered}" && UPLOAD=s3 || UPLOAD=bublik ;;
+        s3)
+            "${s3_offered}" || \
+                give_up "Bublik at ${URL} takes no uploads straight to S3:" \
+                        "its LIVE_LOGS_STORAGE must be s3 and its" \
+                        "LIVE_LOGS_S3_UPLOAD_ENDPOINT set" \
+                        "(or use --upload=bublik)" ;;
+    esac
+    CHUNK_MAX="$(field chunk_max)"
+    [ -n "${INTERVAL}" ] || INTERVAL="$(field interval)"
+    [ -n "${INTERVAL}" ] || INTERVAL=3
+    # gzip adds a little to data it cannot compress, and the limit is on what
+    # is sent, so leave room for it.
+    CHUNK=$(( ${CHUNK_MAX:-67108864} - ${CHUNK_MAX:-67108864} / 64 ))
+    [ "${CHUNK}" -gt 0 ] || CHUNK=1
+}
+
+# The JSON for starting the run: meta_data.json as it is, and the project.
+start_body() {
+    local project
+    project="$(printf '%s' "${PROJECT}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    {
+        printf '{"meta_data": '
+        cat "${META}"
+        [ -n "${PROJECT}" ] && printf ', "project": "%s"' "${project}"
+        printf '}\n'
+    } > "${WORK}/start.json"
+}
+
+# Start the run, or learn its key and offset again. 0: started; 1: try again
+# later; exits when Bublik will not take the run.
+REFUSED=0
+start() {
+    local code
+    [ -s "${META}" ] || return 1
+    start_body
+    code="$(call POST "${API}" --header 'Content-Type: application/json' \
+            --data-binary "@${WORK}/start.json")"
+    case "${code}" in
+        200)
+            KEY="$(field key)"
+            OFFSET="$(field offset)"
+            back
+            if [ -z "${KEY}" ] || [ -z "${OFFSET}" ]; then
+                warn "an answer without key or offset"
+                return 1
+            fi
+            [ "${MODE}" = publish ] && \
+                say "publishing ${LOG} to ${URL} as $(field run_path)," \
+                    "from byte ${OFFSET}, $(upload_way)"
+            return 0 ;;
+        400)
+            # meta_data.json may be caught half written.
+            REFUSED=$(( REFUSED + 1 ))
+            [ "${REFUSED}" -lt "${TRIES}" ] || \
+                give_up "Bublik does not take the run (${code}): $(why)"
+            warn "Bublik does not take the run (${code}): $(why); trying again"
+            return 1 ;;
+        408|429) away "${code}" "cannot start the run"; return 1 ;;
+        4??) give_up "Bublik does not take the run (${code}): $(why)" ;;
+        *) away "${code}" "cannot start the run"; return 1 ;;
+    esac
+}
+
+# Where in the run's log ${LOG} starts: past 0 for the rest of it, sent
+# after the run (see hand_over).
+BASE=0
+
+log_size() {
+    local size
+    size="$(wc -c < "${LOG}" 2>/dev/null | tr -d ' ')"
+    [ -n "${size}" ] && echo $(( BASE + size ))
+}
+
+# How many bytes of the log Bublik has not got yet.
+unsent() {
+    echo $(( $(log_size) - OFFSET ))
+}
+
+upload_way() {
+    case "${UPLOAD}" in
+        s3)
+            if [ "${UPLOAD_ASKED}" = auto ] && [ "${S3_MIN}" -gt 0 ]; then
+                echo "straight to S3 in chunks of ${S3_MIN} bytes or more," \
+                     "else through Bublik"
+            else
+                echo "straight to S3"
+            fi ;;
+        *) echo "through Bublik" ;;
+    esac
+}
+
+# Send the next chunk of the log. 0: sent, or nothing to send; 1: try again
+# later; exits when Bublik will take no more of the run.
+send() {
+    local size count code
+    size="$(log_size)"
+    [ -n "${size}" ] || return 1
+    [ "${size}" -gt "${OFFSET}" ] || { PENDING=0; return 0; }
+    count=$(( size - OFFSET ))
+    [ "${count}" -le "${CHUNK}" ] || count="${CHUNK}"
+    tail -c "+$(( OFFSET - BASE + 1 ))" "${LOG}" | head -c "${count}" |
+        gzip -c > "${WORK}/chunk.gz" || return 1
+    if to_s3; then
+        send_to_s3 "${count}"
+        [ "${UPLOAD}" = s3 ] && { answered "${CODE}" "${size}"; return; }
+    fi
+    code="$(call PUT "${API}${KEY}/?offset=${OFFSET}" \
+            --header 'Content-Type: application/octet-stream' \
+            --header 'Content-Encoding: gzip' \
+            --data-binary "@${WORK}/chunk.gz")"
+    answered "${code}" "${size}"
+}
+
+# The size of ${WORK}/chunk.gz.
+chunk_stored() {
+    wc -c < "${WORK}/chunk.gz" | tr -d ' '
+}
+
+# Whether ${WORK}/chunk.gz goes straight to S3.
+to_s3() {
+    [ "${UPLOAD}" = s3 ] || return 1
+    [ "${UPLOAD_ASKED}" = s3 ] || [ "$(chunk_stored)" -ge "${S3_MIN}" ]
+}
+
+# Put ${WORK}/chunk.gz, $1 bytes of log at OFFSET, in S3 at the URL Bublik
+# signs for it, then commit it to Bublik. Sets CODE to the status of the
+# request whose answer counts, for answered. When the chunk cannot go
+# straight to S3 for good, and --upload is auto, sets UPLOAD to bublik: the
+# chunk, and the rest of the log, go through Bublik instead.
+send_to_s3() {
+    local url place="offset=${OFFSET}&size=$1"
+    CODE="$(call POST "${API}${KEY}/upload-url/?${place}")"
+    case "${CODE}" in
+        200) ;;
+        # The run was started with its log kept on Bublik's disk, say.
+        422)
+            turn_to_bublik "Bublik takes this run's log only through" \
+                           "itself: $(why)"
+            return ;;
+        *) return ;;
+    esac
+    url="$(string_field url)"
+    [ -n "${url}" ] || { CODE=502; return; }
+    # No token for S3: the URL carries the signature for this chunk alone.
+    rm -f "${WORK}/answer"
+    CODE="$(curl --silent --show-error --request PUT \
+                 --upload-file "${WORK}/chunk.gz" \
+                 --connect-timeout 10 --max-time 300 \
+                 --output "${WORK}/answer" --write-out '%{http_code}' \
+                 "${url}" 2>"${WORK}/curl-error")"
+    case "${CODE}" in
+        2??) ;;
+        # S3 away or busy: waited out as Bublik being away is.
+        000|408|429|5??) return ;;
+        *)
+            turn_to_bublik "S3 refuses the chunk (${CODE}):" \
+                "$(head -c 300 "${WORK}/answer" 2>/dev/null | tr '\n' ' ')"
+            return ;;
+    esac
+    CODE="$(call POST "${API}${KEY}/commit/?${place}&stored=$(chunk_stored)")"
+}
+
+# Chunks cannot go straight to S3, for the reason given: give up if told to
+# send them so, else send them through Bublik from now on.
+turn_to_bublik() {
+    [ "${UPLOAD_ASKED}" = s3 ] && give_up "$*"
+    warn "$*; sending through Bublik from now on"
+    UPLOAD=bublik
+}
+
+# What to do about Bublik's answer $1 to a chunk, the log being $2 bytes:
+# as send returns.
+answered() {
+    local code="$1" size="$2"
+    case "${code}" in
+        200)
+            back
+            OFFSET="$(field offset)"
+            PENDING=$(( size - OFFSET ))
+            [ "${NO_ROOM_WAIT}" -gt 0 ] && say "Bublik has room again"
+            NO_ROOM_WAIT=0
+            return 0 ;;
+        409)
+            # Bublik has a different part of the log: go on from where it is.
+            back
+            OFFSET="$(field offset)"
+            [ "${OFFSET}" -ge "${BASE}" ] || \
+                give_up "Bublik has less of the log than is left to send" \
+                        "(byte ${OFFSET})"
+            say "resuming from byte ${OFFSET}"
+            PENDING=1
+            return 0 ;;
+        413) give_up "Bublik takes no more of this run (${code}): $(why)" ;;
+        507)
+            # The spool is full or its disk low: room comes as other runs end.
+            back
+            NO_ROOM_WAIT="$(longer "${NO_ROOM_WAIT}")"
+            warn "Bublik has no room for the upload (${code}): $(why);" \
+                 "trying again in ${NO_ROOM_WAIT}s"
+            return 1 ;;
+        404) give_up "the run is no longer live in Bublik: $(why)" ;;
+        408|429) away "${code}" "upload failed"; return 1 ;;
+        4??) give_up "Bublik refuses the upload (${code}): $(why)" ;;
+        *) away "${code}" "upload failed"; return 1 ;;
+    esac
+}
+
+abort() {
+    local code tries=1
+    until start; do
+        [ "${tries}" -lt "${TRIES}" ] || give_up "cannot find the run in Bublik"
+        backoff "${tries}"
+        tries=$(( tries + 1 ))
+    done
+    tries=1
+    while :; do
+        code="$(call POST "${API}${KEY}/abort/")"
+        transient "${code}" && [ "${tries}" -lt "${TRIES}" ] || break
+        warn "cannot abort the run (${code}): $(why); trying again"
+        backoff "${tries}"
+        tries=$(( tries + 1 ))
+    done
+    [ "${code}" = 200 ] || give_up "cannot abort the run (${code}): $(why)"
+    say "the run is marked interrupted"
+}
+
+STOP=false
+# shellcheck disable=SC2329  # a trap handler
+on_signal() {
+    STOP=true
+    [ -n "${SLEEPER:-}" ] && kill "${SLEEPER}" 2>/dev/null
+}
+
+finished() {
+    "${STOP}" && return 0
+    [ -n "${WATCH_PID}" ] && ! kill -0 "${WATCH_PID}" 2>/dev/null
+}
+
+# Seconds until the next try: the interval, or longer while Bublik is away
+# or full.
+next_wait() {
+    local seconds="${INTERVAL:-3}"
+    [ "${NO_ROOM_WAIT}" -gt "${seconds}" ] && seconds="${NO_ROOM_WAIT}"
+    [ "${AWAY_WAIT}" -gt "${seconds}" ] && seconds="${AWAY_WAIT}"
+    echo "${seconds}"
+}
+
+# Wait until the next try; $1: at most that long. A signal ends it.
+pause() {
+    local seconds
+    seconds="$(next_wait)"
+    [ -n "${1:-}" ] && [ "${seconds}" -gt "$1" ] && seconds="$1"
+    sleep "${seconds}" &
+    SLEEPER=$!
+    wait "${SLEEPER}" 2>/dev/null
+    SLEEPER=
+}
+
+# Send the rest of the log after the run, until all of it is sent, Bublik
+# refuses it for good or END_WAIT seconds have gone.
+send_rest() {
+    local until=$(( $(date +%s) + END_WAIT )) left wait
+    while :; do
+        PENDING=0
+        if send; then
+            [ "${PENDING}" -gt 0 ] && continue
+            say "published ${OFFSET} bytes, after the run"
+            return
+        fi
+        left=$(( until - $(date +%s) ))
+        if [ "${left}" -le 0 ]; then
+            warn "giving up with $(unsent) bytes unsent after the run;" \
+                 "its final import shows it whole"
+            return
+        fi
+        wait="$(next_wait)"
+        sleep $(( wait < left ? wait : left ))
+    done
+}
+
+# The run has ended and Bublik has not taken the rest of its log: a process
+# of its own sends it, from a copy, so that whoever stopped this program
+# does not wait for Bublik, and the log may go away meanwhile.
+hand_over() {
+    local rest
+    if [ "${END_WAIT}" -eq 0 ]; then
+        warn "giving up with $(unsent) bytes unsent;" \
+             "the final import of the run shows it whole"
+        return
+    fi
+    rest="$(mktemp -d "${TMPDIR:-/tmp}/te_live_publish.XXXXXX")" || rest=
+    if [ -z "${rest}" ] || \
+       ! tail -c "+$(( OFFSET - BASE + 1 ))" "${LOG}" > "${rest}/log"; then
+        [ -n "${rest}" ] && rm -rf "${rest}"
+        warn "giving up with $(unsent) bytes unsent: cannot keep them"
+        return
+    fi
+    warn "the run has ended with $(unsent) bytes unsent; trying to send them" \
+         "for up to $(( END_WAIT / 60 )) min more in the background"
+    (
+        trap 'rm -rf "${rest}"' EXIT
+        trap '' HUP INT TERM
+        WORK="${rest}"
+        BASE="${OFFSET}"
+        LOG="${rest}/log"
+        send_rest
+    ) </dev/null &
+}
+
+publish() {
+    [ -n "${LOG}" ] || give_up "--log is required"
+    [ -n "${META}" ] || give_up "--meta is required"
+
+    KEY=
+    while :; do
+        [ -n "${KEY}" ] || start
+        [ -n "${KEY}" ] && [ -e "${LOG}" ] && break
+        if finished; then
+            warn "the run ended before its log could be published"
+            return
+        fi
+        pause
+    done
+
+    local ended=
+    while :; do
+        [ -z "${ended}" ] && finished && ended="$(date +%s)"
+        PENDING=0
+        if send; then
+            # A backlog goes out without waiting.
+            [ "${PENDING}" -gt 0 ] && continue
+            [ -n "${ended}" ] && break
+        elif [ -n "${ended}" ]; then
+            # After the run, tries at the interval for a while, then the rest
+            # goes on in the background.
+            local left=$(( ended + STOP_GRACE - $(date +%s) ))
+            [ "${left}" -gt 0 ] || { hand_over; return; }
+            pause "$(( left < ${INTERVAL:-3} ? left : ${INTERVAL:-3} ))"
+            continue
+        fi
+        pause
+    done
+    say "published ${OFFSET} bytes"
+}
+
+UPLOAD_ASKED="${UPLOAD}"
+case "${MODE}" in
+    check)
+        capabilities
+        say "live logs are on in Bublik at ${URL};" \
+            "chunks would go $(upload_way)" ;;
+    abort)
+        [ -n "${META}" ] || give_up "--meta is required"
+        capabilities
+        abort ;;
+    publish)
+        trap on_signal TERM INT
+        capabilities
+        publish ;;
+esac
+exit 0
