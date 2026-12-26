@@ -85,6 +85,58 @@ universal_read(FILE *fd, void *buf, size_t count, rgt_io_mode_t io_mode, const c
 }
 
 /* See description in io.h */
+size_t
+utf8_multibyte_len(const char *str)
+{
+    const unsigned char *s = (const unsigned char *)str;
+    uint32_t code;
+    uint32_t min;
+    size_t len;
+    size_t i;
+
+    if ((s[0] & 0xe0) == 0xc0)
+    {
+        len = 2;
+        code = s[0] & 0x1f;
+        min = 0x80;
+    }
+    else if ((s[0] & 0xf0) == 0xe0)
+    {
+        len = 3;
+        code = s[0] & 0x0f;
+        min = 0x800;
+    }
+    else if ((s[0] & 0xf8) == 0xf0)
+    {
+        len = 4;
+        code = s[0] & 0x07;
+        min = 0x10000;
+    }
+    else
+    {
+        return 0;
+    }
+
+    /* The terminating zero is not a continuation byte, so it stops the loop */
+    for (i = 1; i < len; i++)
+    {
+        if ((s[i] & 0xc0) != 0x80)
+            return 0;
+        code = (code << 6) | (s[i] & 0x3f);
+    }
+
+    /* Overlong encodings and code points that XML does not allow */
+    if (code < min || code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff) ||
+        code == 0xfffe || code == 0xffff)
+    {
+        return 0;
+    }
+
+    return len;
+}
+
+/* See description in io.h */
 void
 write_xml_string(struct obstack *obstk, const char *str, bool attr_val)
 {

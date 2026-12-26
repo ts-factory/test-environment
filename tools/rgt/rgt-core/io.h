@@ -55,6 +55,16 @@ extern size_t universal_read(FILE *fd, void *buf, size_t count,
                              rgt_io_mode_t io_mode, const char *rawlog_fname);
 
 /**
+ * Get the length of a multibyte UTF-8 character at the start of a string.
+ *
+ * @param str       String to check.
+ *
+ * @return Number of bytes in the character, or @c 0 if the string does not
+ *         start with a valid multibyte character that is allowed in XML.
+ */
+extern size_t utf8_multibyte_len(const char *str);
+
+/**
  * Output a string, encoding XML special characters.
  *
  * @param obstk     Obstack structure for string output (if NULL, it will
