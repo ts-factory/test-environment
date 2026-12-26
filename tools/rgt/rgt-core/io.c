@@ -125,8 +125,11 @@ utf8_multibyte_len(const char *str)
         code = (code << 6) | (s[i] & 0x3f);
     }
 
-    /* Overlong encodings and code points that XML does not allow */
-    if (code < min || code > 0x10ffff ||
+    /*
+     * Overlong encodings, C1 control characters and code points that
+     * XML does not allow
+     */
+    if (code < min || code < 0xa0 || code > 0x10ffff ||
         (code >= 0xd800 && code <= 0xdfff) ||
         code == 0xfffe || code == 0xffff)
     {
