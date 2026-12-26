@@ -67,6 +67,9 @@ extern size_t utf8_multibyte_len(const char *str);
 /**
  * Output a string, encoding XML special characters.
  *
+ * Valid UTF-8 characters are output as is, any other non-printable byte is
+ * output as @c <0xNN>.
+ *
  * @param obstk     Obstack structure for string output (if NULL, it will
  *                  be written to rgt_ctx.out_fd).
  * @param str       String to process and output.

@@ -141,6 +141,7 @@ void
 write_xml_string(struct obstack *obstk, const char *str, bool attr_val)
 {
     bool br_cntrl_start = true;
+    size_t  mb_len;
     int     i = 0;
 
     while (str[i] != '\0')
@@ -248,12 +249,22 @@ write_xml_string(struct obstack *obstk, const char *str, bool attr_val)
                  */
 
             default:
-                if (str[i] == '\t' || isprint(str[i]))
+                if (str[i] == '\t' || isprint((unsigned char)str[i]))
                 {
                     if (obstk != NULL)
                         obstack_1grow(obstk, str[i]);
                     else
                         fputc(str[i], rgt_ctx.out_fd);
+                }
+                else if ((mb_len = utf8_multibyte_len(str + i)) > 0)
+                {
+                    if (obstk != NULL)
+                        obstack_grow(obstk, str + i, mb_len);
+                    else
+                        fwrite(str + i, 1, mb_len, rgt_ctx.out_fd);
+
+                    /* The last byte is skipped at the end of the loop */
+                    i += mb_len - 1;
                 }
                 else
                 {
