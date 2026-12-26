@@ -548,6 +548,7 @@ static void
 output_regular_log_msg(log_msg *msg)
 {
     msg_arg *arg;
+    size_t   mb_len;
     int      i;
     void    *obstk_base;
 
@@ -851,9 +852,17 @@ output_regular_log_msg(log_msg *msg)
                     break;
 
                 default:
-                    if (msg->fmt_str[i] == '\t' || isprint(msg->fmt_str[i]))
+                    if (msg->fmt_str[i] == '\t' ||
+                        isprint((unsigned char)msg->fmt_str[i]))
                     {
                         obstack_1grow(log_obstk, msg->fmt_str[i]);
+                    }
+                    else if ((mb_len =
+                                utf8_multibyte_len(msg->fmt_str + i)) > 0)
+                    {
+                        obstack_grow(log_obstk, msg->fmt_str + i, mb_len);
+                        /* The last byte is skipped by the loop itself */
+                        i += mb_len - 1;
                     }
                     else
                     {

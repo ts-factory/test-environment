@@ -523,6 +523,11 @@ rgt_log_start_element(void *user_data,
 
             break;
 
+        case RGT_XML2HTML_STATE_OBJECTIVE:
+            assert(strcmp(tag, "br") == 0);
+            proc_log_msg_br(ctx, depth_ctx, RGT_XML2CHAR(attrs));
+            break;
+
         case RGT_XML2HTML_STATE_AUTHORS:
             assert(strcmp(tag, "author") == 0);
             proc_meta_author_start(ctx, depth_ctx, RGT_XML2CHAR(attrs));

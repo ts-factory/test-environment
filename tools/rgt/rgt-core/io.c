@@ -85,10 +85,66 @@ universal_read(FILE *fd, void *buf, size_t count, rgt_io_mode_t io_mode, const c
 }
 
 /* See description in io.h */
+size_t
+utf8_multibyte_len(const char *str)
+{
+    const unsigned char *s = (const unsigned char *)str;
+    uint32_t code;
+    uint32_t min;
+    size_t len;
+    size_t i;
+
+    if ((s[0] & 0xe0) == 0xc0)
+    {
+        len = 2;
+        code = s[0] & 0x1f;
+        min = 0x80;
+    }
+    else if ((s[0] & 0xf0) == 0xe0)
+    {
+        len = 3;
+        code = s[0] & 0x0f;
+        min = 0x800;
+    }
+    else if ((s[0] & 0xf8) == 0xf0)
+    {
+        len = 4;
+        code = s[0] & 0x07;
+        min = 0x10000;
+    }
+    else
+    {
+        return 0;
+    }
+
+    /* The terminating zero is not a continuation byte, so it stops the loop */
+    for (i = 1; i < len; i++)
+    {
+        if ((s[i] & 0xc0) != 0x80)
+            return 0;
+        code = (code << 6) | (s[i] & 0x3f);
+    }
+
+    /*
+     * Overlong encodings, C1 control characters and code points that
+     * XML does not allow
+     */
+    if (code < min || code < 0xa0 || code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff) ||
+        code == 0xfffe || code == 0xffff)
+    {
+        return 0;
+    }
+
+    return len;
+}
+
+/* See description in io.h */
 void
 write_xml_string(struct obstack *obstk, const char *str, bool attr_val)
 {
     bool br_cntrl_start = true;
+    size_t  mb_len;
     int     i = 0;
 
     while (str[i] != '\0')
@@ -196,12 +252,22 @@ write_xml_string(struct obstack *obstk, const char *str, bool attr_val)
                  */
 
             default:
-                if (str[i] == '\t' || isprint(str[i]))
+                if (str[i] == '\t' || isprint((unsigned char)str[i]))
                 {
                     if (obstk != NULL)
                         obstack_1grow(obstk, str[i]);
                     else
                         fputc(str[i], rgt_ctx.out_fd);
+                }
+                else if ((mb_len = utf8_multibyte_len(str + i)) > 0)
+                {
+                    if (obstk != NULL)
+                        obstack_grow(obstk, str + i, mb_len);
+                    else
+                        fwrite(str + i, 1, mb_len, rgt_ctx.out_fd);
+
+                    /* The last byte is skipped at the end of the loop */
+                    i += mb_len - 1;
                 }
                 else
                 {
