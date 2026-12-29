@@ -398,6 +398,13 @@ extern void netconf_geneve_node_free(netconf_node *node);
 extern void netconf_vxlan_node_free(netconf_node *node);
 
 /**
+ * Free memory used by an IPIP node.
+ *
+ * @param node  Node to free.
+ */
+extern void netconf_ipip_node_free(netconf_node *node);
+
+/**
  * Free memory used by a bridge node.
  *
  * @param node  Node to free

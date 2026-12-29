@@ -341,6 +341,10 @@ netconf_node_free(netconf_node *node)
             netconf_vxlan_node_free(node);
             break;
 
+        case NETCONF_NODE_IPIP:
+            netconf_ipip_node_free(node);
+            break;
+
         case NETCONF_NODE_BRIDGE:
             netconf_bridge_node_free(node);
             break;

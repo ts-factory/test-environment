@@ -1,0 +1,63 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved. -->
+
+<package version="1.0">
+    <description>Check tunnel configuration TAPI</description>
+    <author mailto="Daniil.Byshenko@arknetworks.am"/>
+
+    <session track_conf="silent">
+
+        <var name="env.peer2peer">
+            <value>{
+                {
+                  {'pco_iut':IUT},
+                   addr:'iut_addr':inet:unicast,
+                   if:'iut_if'
+                },
+                {
+                  {'pco_tst':tester},
+                  addr:'tst_addr':inet:unicast,
+                  if:'tst_if'
+                }
+            }</value>
+        </var>
+
+        <var name="env.peer2peer6">
+            <value>{
+                {
+                  {'pco_iut':IUT},
+                   addr:'iut_addr':inet6:unicast,
+                   if:'iut_if'
+                },
+                {
+                  {'pco_tst':tester},
+                  addr:'tst_addr':inet6:unicast,
+                  if:'tst_if'
+                }
+            }</value>
+        </var>
+
+        <prologue>
+            <script name="tunnel_prologue"/>
+        </prologue>
+
+        <run>
+            <script name="ipip"/>
+            <arg name="env" ref="env.peer2peer"/>
+            <arg name="inner_ipv6">
+                <value>FALSE</value>
+                <value>TRUE</value>
+            </arg>
+        </run>
+
+        <run>
+            <script name="ipip"/>
+            <arg name="env" ref="env.peer2peer6"/>
+            <arg name="inner_ipv6">
+                <value>FALSE</value>
+                <value>TRUE</value>
+            </arg>
+        </run>
+    </session>
+</package>

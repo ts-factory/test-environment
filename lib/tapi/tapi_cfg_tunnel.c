@@ -18,6 +18,7 @@
 
 static const te_enum_map tapi_cfg_tunnel_types[] = {
     { .name = "vxlan", .value = TAPI_CFG_TUNNEL_TYPE_VXLAN },
+    { .name = "ipip", .value = TAPI_CFG_TUNNEL_TYPE_IPIP },
     TE_ENUM_MAP_END
 };
 
@@ -149,7 +150,7 @@ cfg_tunnel_dev_set(const char *tunnel_oid, const char *ta, const char *if_name)
 }
 
 static te_errno
-cfg_tunnel_dev_get(const char *tunnel_oid, char **if_name)
+cfg_tunnel_dev_get(const char *tunnel_oid, bool allow_empty, char **if_name)
 {
     char *oid;
     te_errno rc;
@@ -158,7 +159,10 @@ cfg_tunnel_dev_get(const char *tunnel_oid, char **if_name)
     if (rc != 0)
         return rc;
 
-    rc = cfg_get_ith_inst_name(oid, 2, if_name);
+    if (allow_empty && oid[0] == '\0')
+        *if_name = NULL;
+    else
+        rc = cfg_get_ith_inst_name(oid, 2, if_name);
 
     free(oid);
 
@@ -194,7 +198,7 @@ cfg_tunnel_type_get(const char *ta, const char *tunnel_name,
 {
     size_t i;
 
-    for (i = 0; i < TE_ARRAY_LEN(tapi_cfg_tunnel_types); i++)
+    for (i = 0; tapi_cfg_tunnel_types[i].name != NULL; i++)
     {
         const te_enum_map *type = &tapi_cfg_tunnel_types[i];
 
@@ -255,44 +259,159 @@ tapi_cfg_tunnel_vxlan_setup(const char *ta, const char *vxlan_oid,
 static te_errno
 tapi_cfg_tunnel_vxlan_get(const char *vxlan_oid, tapi_cfg_tunnel_vxlan *conf)
 {
+    tapi_cfg_tunnel_vxlan vxlan = { 0 };
     te_errno rc;
 
-    rc = cfg_tunnel_dev_get(vxlan_oid, &conf->if_name);
+    rc = cfg_tunnel_dev_get(vxlan_oid, false, &vxlan.if_name);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN device: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_vni_get(vxlan_oid, &conf->vni);
+    rc = cfg_tunnel_vni_get(vxlan_oid, &vxlan.vni);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN VNI: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_remote_get(vxlan_oid, &conf->remote);
+    rc = cfg_tunnel_remote_get(vxlan_oid, &vxlan.remote);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN remote: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_local_get(vxlan_oid, &conf->local);
+    rc = cfg_tunnel_local_get(vxlan_oid, &vxlan.local);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN local: %r", rc);
-        return rc;
+        goto fail;
     }
 
-    rc = cfg_tunnel_port_get(vxlan_oid, &conf->port);
+    rc = cfg_tunnel_port_get(vxlan_oid, &vxlan.port);
     if (rc != 0)
     {
         ERROR("Failed to get VxLAN port: %r", rc);
+        goto fail;
+    }
+
+    *conf = vxlan;
+    return 0;
+
+fail:
+
+    free(vxlan.if_name);
+    free(vxlan.local);
+    free(vxlan.remote);
+
+    return rc;
+}
+
+static bool
+tapi_cfg_tunnel_ipip_valid(const tapi_cfg_tunnel_ipip *conf)
+{
+    sa_family_t local_family;
+    sa_family_t remote_family;
+    sa_family_t family;
+
+    if (conf->local == NULL || conf->remote == NULL)
+        return false;
+
+    local_family = conf->local->sa_family;
+    remote_family = conf->remote->sa_family;
+    if (local_family != AF_UNSPEC && remote_family != AF_UNSPEC &&
+        local_family != remote_family)
+        return false;
+
+    family = local_family == AF_UNSPEC ? remote_family : local_family;
+    if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6)
+        return false;
+
+    return conf->if_name == NULL || !te_str_is_null_or_empty(conf->if_name);
+}
+
+static te_errno
+tapi_cfg_tunnel_ipip_setup(const char *ta, const char *ipip_oid,
+                           const tapi_cfg_tunnel_ipip *conf)
+{
+    const int32_t on = 1;
+    te_errno rc;
+
+    rc = cfg_tunnel_local_set(ipip_oid, conf->local);
+    if (rc != 0)
+    {
+        ERROR("Failed to set IP-in-IP local address: %r", rc);
         return rc;
     }
 
+    rc = cfg_tunnel_remote_set(ipip_oid, conf->remote);
+    if (rc != 0)
+    {
+        ERROR("Failed to set IP-in-IP remote address: %r", rc);
+        return rc;
+    }
+
+    rc = cfg_tunnel_dev_set(ipip_oid, ta, conf->if_name);
+    if (rc != 0)
+    {
+        ERROR("Failed to set IP-in-IP device: %r", rc);
+        return rc;
+    }
+
+    if (!conf->inner_ipv6)
+        return 0;
+
+    return cfg_set_instance_fmt(CFG_VAL(INT32, on),
+                                "%s/inner_ipv6:", ipip_oid);
+}
+
+static te_errno
+tapi_cfg_tunnel_ipip_get(const char *ipip_oid, tapi_cfg_tunnel_ipip *conf)
+{
+    tapi_cfg_tunnel_ipip ipip = { 0 };
+    int32_t inner_ipv6;
+    te_errno rc;
+
+    rc = cfg_tunnel_dev_get(ipip_oid, true, &ipip.if_name);
+    if (rc != 0)
+    {
+        ERROR("Failed to get IP-in-IP device: %r", rc);
+        goto fail;
+    }
+
+    rc = cfg_tunnel_local_get(ipip_oid, &ipip.local);
+    if (rc != 0)
+    {
+        ERROR("Failed to get IP-in-IP local address: %r", rc);
+        goto fail;
+    }
+
+    rc = cfg_tunnel_remote_get(ipip_oid, &ipip.remote);
+    if (rc != 0)
+    {
+        ERROR("Failed to get IP-in-IP remote address: %r", rc);
+        goto fail;
+    }
+
+    rc = cfg_get_int32(&inner_ipv6, "%s/inner_ipv6:", ipip_oid);
+    if (rc == 0)
+        ipip.inner_ipv6 = (inner_ipv6 != 0);
+    else if (TE_RC_GET_ERROR(rc) != TE_ENOENT)
+        goto fail;
+
+    *conf = ipip;
+
     return 0;
+
+fail:
+
+    free(ipip.if_name);
+    free(ipip.local);
+    free(ipip.remote);
+
+    return rc;
 }
 
 /* See description in tapi_cfg_tunnel.h */
@@ -304,6 +423,12 @@ tapi_cfg_tunnel_add(const char *ta, const tapi_cfg_tunnel *conf)
 
     if (ta == NULL || conf == NULL || conf->tunnel_name == NULL)
         return TE_RC(TE_TAPI, TE_EINVAL);
+
+    if (conf->type == TAPI_CFG_TUNNEL_TYPE_IPIP &&
+        !tapi_cfg_tunnel_ipip_valid(&conf->ipip))
+    {
+        return TE_RC(TE_TAPI, TE_EINVAL);
+    }
 
     TE_SPRINTF(oid, TE_CFG_TA_TNL,
                ta, tapi_cfg_tunnel_type2str(conf->type), conf->tunnel_name);
@@ -326,6 +451,10 @@ tapi_cfg_tunnel_add(const char *ta, const tapi_cfg_tunnel *conf)
     {
         case TAPI_CFG_TUNNEL_TYPE_VXLAN:
             rc = tapi_cfg_tunnel_vxlan_setup(ta, oid, &conf->vxlan);
+            break;
+
+        case TAPI_CFG_TUNNEL_TYPE_IPIP:
+            rc = tapi_cfg_tunnel_ipip_setup(ta, oid, &conf->ipip);
             break;
 
         default:
@@ -417,13 +546,14 @@ te_errno
 tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
                     tapi_cfg_tunnel *conf)
 {
+    tapi_cfg_tunnel res = { 0 };
     char oid[CFG_OID_MAX];
     te_errno rc;
 
     if (ta == NULL || conf == NULL || tunnel_name == NULL)
         return TE_RC(TE_TAPI, TE_EINVAL);
 
-    rc = cfg_tunnel_type_get(ta, tunnel_name, &conf->type);
+    rc = cfg_tunnel_type_get(ta, tunnel_name, &res.type);
     if (rc != 0)
     {
         ERROR("Failed to get tunnel '%s' type: %r", tunnel_name, rc);
@@ -431,19 +561,23 @@ tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
     }
 
     TE_SPRINTF(oid, TE_CFG_TA_TNL,
-               ta, tapi_cfg_tunnel_type2str(conf->type), tunnel_name);
+               ta, tapi_cfg_tunnel_type2str(res.type), tunnel_name);
 
-    rc = cfg_tunnel_status_get(oid, &conf->status);
+    rc = cfg_tunnel_status_get(oid, &res.status);
     if (rc != 0)
     {
         ERROR("Failed to get tunnel '%s' status: %r", tunnel_name, rc);
         return rc;
     }
 
-    switch (conf->type)
+    switch (res.type)
     {
         case TAPI_CFG_TUNNEL_TYPE_VXLAN:
-            rc = tapi_cfg_tunnel_vxlan_get(oid, &conf->vxlan);
+            rc = tapi_cfg_tunnel_vxlan_get(oid, &res.vxlan);
+            break;
+
+        case TAPI_CFG_TUNNEL_TYPE_IPIP:
+            rc = tapi_cfg_tunnel_ipip_get(oid, &res.ipip);
             break;
 
         default:
@@ -452,7 +586,41 @@ tapi_cfg_tunnel_get(const char *ta, const char *tunnel_name,
     }
 
     if (rc == 0)
-        conf->tunnel_name = TE_STRDUP(tunnel_name);
+    {
+        res.tunnel_name = TE_STRDUP(tunnel_name);
+
+        *conf = res;
+    }
 
     return rc;
+}
+
+/* See description in tapi_cfg_tunnel.h. */
+void
+tapi_cfg_tunnel_free(tapi_cfg_tunnel *conf)
+{
+    if (conf == NULL)
+        return;
+
+    switch (conf->type)
+    {
+        case TAPI_CFG_TUNNEL_TYPE_VXLAN:
+            free(conf->vxlan.local);
+            free(conf->vxlan.remote);
+            free(conf->vxlan.if_name);
+            break;
+
+        case TAPI_CFG_TUNNEL_TYPE_IPIP:
+            free(conf->ipip.local);
+            free(conf->ipip.remote);
+            free(conf->ipip.if_name);
+            break;
+
+        default:
+            WARN("Unsupported tunnel type %d", conf->type);
+            break;
+    }
+
+    free(conf->tunnel_name);
+    *conf = (tapi_cfg_tunnel){ 0 };
 }

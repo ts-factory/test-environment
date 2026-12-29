@@ -16,6 +16,32 @@ if cc.compiles(code_geneve, args: te_cflags,
     c_args += ['-DHAVE_DECL_IFLA_GENEVE_ID']
 endif
 
+# Check if IP-in-IP is supported
+code_ipip = '''
+#include <linux/if_tunnel.h>
+
+int main(void) {
+    return IFLA_IPTUN_LOCAL;
+}
+'''
+if cc.compiles(code_ipip, args: te_cflags,
+               name: 'IFLA_IPTUN_LOCAL available')
+    c_args += ['-DHAVE_DECL_IFLA_IPTUN_LOCAL']
+
+    code_ip6tnl = '''
+#include <linux/if_tunnel.h>
+#include <linux/ip6_tunnel.h>
+
+int main(void) {
+    return IFLA_IPTUN_FLAGS + IP6_TNL_F_IGN_ENCAP_LIMIT;
+}
+'''
+    if cc.compiles(code_ip6tnl, args: te_cflags,
+                   name: 'IPv6 IP tunnel attributes available')
+        c_args += ['-DHAVE_NETCONF_IP6TNL']
+    endif
+endif
+
 # Check if IPv6 address type VXLAN attributes supported
 code_vxlan_local6 = '''
 #include <linux/if_link.h>
@@ -102,6 +128,7 @@ sources += files(
     'udp_tunnel.c',
     'genetlink.c',
     'geneve.c',
+    'ipip.c',
     'vxlan.c',
 )
 te_libs += [

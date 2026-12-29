@@ -1983,6 +1983,13 @@ iface_get_property_netconf(const char *ifname,
 
                 case IF_PROP_BCAST_ADDR:
 
+                    if (link->broadcast == NULL ||
+                        link->addrlen != ETHER_ADDR_LEN)
+                    {
+                        rc = TE_ENOENT;
+                        break;
+                    }
+
                     link_addr_n2a(link->broadcast, link->addrlen,
                                   value, RCF_MAX_VAL);
                     break;

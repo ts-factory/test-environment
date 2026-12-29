@@ -263,6 +263,7 @@ extern te_errno ta_unix_conf_ns_net_init(void);
 extern te_errno ta_unix_conf_veth_init(void);
 extern te_errno ta_unix_conf_tap_init(void);
 extern te_errno ta_unix_conf_udp_tunnel_init(void);
+extern te_errno ta_unix_conf_ipip_init(void);
 extern te_errno ta_unix_conf_bridge_init(void);
 extern te_errno ta_unix_conf_block_dev_init(void);
 extern te_errno ta_unix_conf_l4_port_init(void);
@@ -921,6 +922,12 @@ rcf_ch_conf_init(void)
         if (ta_unix_conf_udp_tunnel_init() != 0)
         {
             ERROR("Failed to add udp tunnel interfaces configuration subtree");
+            goto fail;
+        }
+
+        if (ta_unix_conf_ipip_init() != 0)
+        {
+            ERROR("Failed to add IPIP interfaces configuration subtree");
             goto fail;
         }
 
