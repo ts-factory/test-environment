@@ -556,6 +556,7 @@ queue_extract_first_msg(message_queue_t *queue)
         msg->dropped = queue->dropped;
         queue->dropped = 0;
         TAILQ_REMOVE(&queue->messages, msg, entry);
+        queue->size -= (msg->size + sizeof(*msg));
     }
 
     return msg;
