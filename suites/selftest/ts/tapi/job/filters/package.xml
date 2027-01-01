@@ -80,6 +80,13 @@
         </run>
 
         <run>
+            <script name="long_output" />
+            <arg name="env" ref="env" />
+            <arg name="run_size"><value>3145728</value></arg>
+            <arg name="n_runs"><value>8</value></arg>
+        </run>
+
+        <run>
             <script name="binary" />
             <arg name="env" ref="env" />
             <arg name="minlen"><value>1024</value></arg>

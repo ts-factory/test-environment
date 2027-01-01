@@ -3,6 +3,7 @@
 
 tests = [
   'binary',
+  'long_output',
   'single_filter',
   'stress',
   'utf8',
